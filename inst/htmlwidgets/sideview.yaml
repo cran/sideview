@@ -1,0 +1,4 @@
+# Dependencies are attached from R (sideview_widget_dependencies()) as the
+# single "sideview-core" dependency shared with the gadget, versioned by a
+# fingerprint of the asset files so browsers never serve a stale copy.
+dependencies: []

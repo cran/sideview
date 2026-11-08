@@ -1,0 +1,33 @@
+Package: sideview
+Title: Explore and Join Many Tables on a Zoomable Canvas
+Version: 0.3.0
+Authors@R: c(
+    person("Yee How", "Lau", email = "lauyeehow1986@gmail.com", role = c("aut", "cre", "cph"))
+  )
+Description: Lays out many data frames side by side as cards on a pan-and-zoom
+    canvas, either as a 'shiny' gadget for 'RStudio' or as an 'htmlwidgets'
+    widget for 'R Markdown' and 'Quarto' pages. Drawing a line between two
+    columns writes the 'dplyr' join and checks it first: match rates, unmatched
+    keys and the key relationship. Sorts, filters and other steps build up a
+    readable pipeline of R code, and a column inspector exports a data
+    dictionary. An optional large language model (LLM) assistant, using
+    'Ollama' or an 'OpenAI'-compatible service, suggests 'tidyverse' code from
+    the table schema only, never the data rows.
+URL: https://lauyeehow1986-hub.github.io/sideview/,
+        https://github.com/lauyeehow1986-hub/sideview
+BugReports: https://github.com/lauyeehow1986-hub/sideview/issues
+License: MIT + file LICENSE
+Encoding: UTF-8
+RoxygenNote: 7.3.3
+Imports: shiny, htmltools, htmlwidgets, dplyr, httr2, jsonlite, later,
+        rstudioapi
+Suggests: testthat (>= 3.0.0), shinytest2, arrow, duckdb, DBI, gt,
+        flextable, knitr, rmarkdown, writexl, withr, bslib, dbplyr,
+        callr, chromote, httpuv, pkgload
+Config/testthat/edition: 3
+NeedsCompilation: no
+Packaged: 2026-10-25 02:42:06 UTC; lauye
+Author: Yee How Lau [aut, cre, cph]
+Maintainer: Yee How Lau <lauyeehow1986@gmail.com>
+Repository: CRAN
+Date/Publication: 2026-11-08 17:40:02 UTC

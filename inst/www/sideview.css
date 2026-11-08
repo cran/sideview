@@ -1,0 +1,2577 @@
+/**
+ * sideview.css - Modern, responsive styling for Sideview 2D Infinite Canvas
+ * Multi-table exploration, interactive field mapping, and discrepancy analysis
+ */
+
+/* Design tokens. They live on the container (not :root) so a host page is never
+   restyled and each canvas can carry its own theme class. Every colour used by a
+   rule below is a token; tests/testthat/test-theme.R checks text contrast. */
+.sideview-container {
+  --sv-canvas-bg: #f8fafc;
+  --sv-canvas-grid-dot: #cbd5e1;
+  --sv-surface: #ffffff;
+  --sv-card-bg: #ffffff;
+  --sv-surface-glass: rgba(255, 255, 255, 0.95);
+  --sv-surface-secondary: #f1f5f9;
+  --sv-surface-tertiary: #e2e8f0;
+  --sv-th-bg: #f8fafc;
+  --sv-row-hover: #f1f5f9;
+  --sv-border: #cbd5e1;
+  --sv-border-light: #e2e8f0;
+  --sv-border-focus: #3b82f6;
+  --sv-focus-ring: #2563eb;
+  --sv-text: #0f172a;
+  --sv-text-muted: #475569;
+  --sv-text-inverse: #ffffff;
+  --sv-primary: #2563eb;
+  --sv-primary-hover: #1d4ed8;
+  /* Primary as text; sv_theme() sets the -light/-dark variants for custom colours. */
+  --sv-primary-text: var(--sv-primary-text-light, #2563eb);
+  --sv-primary-subtle: #eff6ff;
+  --sv-primary-ring: rgba(37, 99, 235, 0.2);
+  --sv-primary-tint: rgba(37, 99, 235, 0.12);
+  --sv-accent: #7c3aed;
+  --sv-success: #10b981;
+  --sv-warning: #f59e0b;
+  --sv-danger: #ef4444;
+  --sv-danger-text: #dc2626;
+  --sv-danger-subtle: rgba(239, 68, 68, 0.08);
+  --sv-danger-border: rgba(239, 68, 68, 0.3);
+  --sv-warning-text: #b45309;
+  --sv-warning-subtle: rgba(245, 158, 11, 0.1);
+  --sv-success-text: #047857;
+  --sv-success-btn-bg: #047857;
+  --sv-success-btn-hover: #065f46;
+  --sv-success-btn-text: #ffffff;
+  --sv-hover-overlay: rgba(15, 23, 42, 0.06);
+  --sv-badge-type-bg: #dbeafe;
+  --sv-badge-type-text: #1e40af;
+  --sv-spark: #93c5fd;
+  --sv-cat-bg: #f1f5f9;
+  --sv-cat-border: #e2e8f0;
+  --sv-cat-bar: #cbd5e1;
+  --sv-cat-text: #334155;
+  --sv-na-bg: #fef3c7;
+  --sv-na-text: #92400e;
+  --sv-na-border: #fde68a;
+  --sv-na-high-bg: #fee2e2;
+  --sv-na-high-text: #991b1b;
+  --sv-na-high-border: #fecaca;
+  --sv-port: #94a3b8;
+  --sv-port-ring: rgba(37, 99, 235, 0.35);
+  --sv-hl-blue: rgba(59, 130, 246, 0.22);
+  --sv-hl-green: rgba(16, 185, 129, 0.22);
+  --sv-hl-amber: rgba(245, 158, 11, 0.22);
+  --sv-hl-rose: rgba(239, 68, 68, 0.22);
+  --sv-hl-purple: rgba(139, 92, 246, 0.22);
+  --sv-col-selected: rgba(37, 99, 235, 0.08);
+  --sv-disc-exact: rgba(16, 185, 129, 0.15);
+  --sv-disc-fuzzy: rgba(245, 158, 11, 0.15);
+  --sv-disc-diff: rgba(239, 68, 68, 0.15);
+  --sv-swatch-blue: #3b82f6;
+  --sv-swatch-green: #10b981;
+  --sv-swatch-amber: #f59e0b;
+  --sv-swatch-rose: #ef4444;
+  --sv-swatch-purple: #8b5cf6;
+  --sv-code-bg: #0f172a;
+  --sv-code-text: #f8fafc;
+  --sv-tooltip-bg: #1e293b;
+  --sv-tooltip-text: #f8fafc;
+  --sv-connector-color: #3b82f6;
+  --sv-connector-hover: #ef4444;
+  --sv-connector-hover-glow: rgba(239, 68, 68, 0.45);
+  --sv-suggested: #3b82f6;
+  --sv-suggested-hover: #2563eb;
+  --sv-suggested-glow: rgba(37, 99, 235, 0.5);
+  --sv-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --sv-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  --sv-radius-sm: 4px;
+  --sv-icon-size: 14px;
+  --sv-icon-size-sm: 12px;
+  --sv-radius: 8px;
+  --sv-radius-md: 10px;
+  --sv-radius-lg: 12px;
+  --sv-shadow-card: 0 10px 25px -5px rgba(15, 23, 42, 0.1), 0 8px 10px -6px rgba(15, 23, 42, 0.08);
+  --sv-shadow-card-drag: 0 25px 50px -12px rgba(15, 23, 42, 0.25);
+  --sv-shadow-floating: 0 20px 25px -5px rgba(15, 23, 42, 0.15), 0 8px 10px -6px rgba(15, 23, 42, 0.1);
+  --sv-shadow-max: 0 25px 50px -12px rgba(0, 0, 0, 0.45);
+  --sv-shadow-popover: 0 20px 25px -5px rgba(15, 23, 42, 0.25), 0 8px 10px -6px rgba(15, 23, 42, 0.15);
+  --sv-shadow-tooltip: 0 4px 6px -1px rgba(0, 0, 0, 0.2);
+  --sv-scrim: rgba(15, 23, 42, 0.35);
+  --sv-transition: 150ms ease;
+  color-scheme: light;
+}
+
+/* Dark theme: explicit (sv-theme-dark) or following the OS (sv-theme-auto). */
+.sideview-container.sv-theme-dark {
+  --sv-canvas-bg: #0b1220;
+  --sv-canvas-grid-dot: #1e293b;
+  --sv-surface: #172033;
+  --sv-card-bg: #172033;
+  --sv-surface-glass: rgba(23, 32, 51, 0.95);
+  --sv-surface-secondary: #1e293b;
+  --sv-surface-tertiary: #273449;
+  --sv-th-bg: #1e293b;
+  --sv-row-hover: #1f2b40;
+  --sv-border: #334155;
+  --sv-border-light: #2a3850;
+  --sv-border-focus: #60a5fa;
+  --sv-focus-ring: #93c5fd;
+  --sv-text: #e2e8f0;
+  --sv-text-muted: #a3b1c6;
+  --sv-text-inverse: #0b1220;
+  --sv-primary: #60a5fa;
+  --sv-primary-hover: #93c5fd;
+  --sv-primary-text: var(--sv-primary-text-dark, #60a5fa);
+  --sv-primary-subtle: rgba(96, 165, 250, 0.16);
+  --sv-primary-ring: rgba(96, 165, 250, 0.3);
+  --sv-primary-tint: rgba(96, 165, 250, 0.18);
+  --sv-accent: #a78bfa;
+  --sv-danger-text: #f87171;
+  --sv-danger-subtle: rgba(248, 113, 113, 0.12);
+  --sv-danger-border: rgba(248, 113, 113, 0.4);
+  --sv-warning-text: #fbbf24;
+  --sv-warning-subtle: rgba(251, 191, 36, 0.12);
+  --sv-success-text: #34d399;
+  --sv-success-btn-bg: #34d399;
+  --sv-success-btn-hover: #6ee7b7;
+  --sv-success-btn-text: #052e1f;
+  --sv-hover-overlay: rgba(255, 255, 255, 0.08);
+  --sv-badge-type-bg: rgba(96, 165, 250, 0.18);
+  --sv-badge-type-text: #bfdbfe;
+  --sv-spark: #3b82f6;
+  --sv-cat-bg: #0f172a;
+  --sv-cat-border: #334155;
+  --sv-cat-bar: #475569;
+  --sv-cat-text: #e2e8f0;
+  --sv-na-bg: rgba(245, 158, 11, 0.16);
+  --sv-na-text: #fcd34d;
+  --sv-na-border: rgba(245, 158, 11, 0.4);
+  --sv-na-high-bg: rgba(239, 68, 68, 0.18);
+  --sv-na-high-text: #fca5a5;
+  --sv-na-high-border: rgba(239, 68, 68, 0.45);
+  --sv-port: #64748b;
+  --sv-port-ring: rgba(96, 165, 250, 0.45);
+  --sv-hl-blue: rgba(59, 130, 246, 0.32);
+  --sv-hl-green: rgba(16, 185, 129, 0.3);
+  --sv-hl-amber: rgba(245, 158, 11, 0.3);
+  --sv-hl-rose: rgba(239, 68, 68, 0.32);
+  --sv-hl-purple: rgba(139, 92, 246, 0.34);
+  --sv-col-selected: rgba(96, 165, 250, 0.12);
+  --sv-disc-exact: rgba(16, 185, 129, 0.2);
+  --sv-disc-fuzzy: rgba(245, 158, 11, 0.2);
+  --sv-disc-diff: rgba(239, 68, 68, 0.22);
+  --sv-code-bg: #020617;
+  --sv-code-text: #e2e8f0;
+  --sv-tooltip-bg: #e2e8f0;
+  --sv-tooltip-text: #0f172a;
+  --sv-connector-color: #60a5fa;
+  --sv-connector-hover: #f87171;
+  --sv-connector-hover-glow: rgba(248, 113, 113, 0.5);
+  --sv-suggested: #60a5fa;
+  --sv-suggested-hover: #93c5fd;
+  --sv-suggested-glow: rgba(96, 165, 250, 0.55);
+  --sv-shadow-card: 0 10px 25px -5px rgba(0, 0, 0, 0.5), 0 8px 10px -6px rgba(0, 0, 0, 0.4);
+  --sv-shadow-card-drag: 0 25px 50px -12px rgba(0, 0, 0, 0.7);
+  --sv-shadow-floating: 0 20px 25px -5px rgba(0, 0, 0, 0.5), 0 8px 10px -6px rgba(0, 0, 0, 0.4);
+  --sv-shadow-popover: 0 20px 25px -5px rgba(0, 0, 0, 0.6), 0 8px 10px -6px rgba(0, 0, 0, 0.45);
+  --sv-scrim: rgba(0, 0, 0, 0.5);
+  color-scheme: dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  .sideview-container.sv-theme-auto {
+    --sv-canvas-bg: #0b1220;
+    --sv-canvas-grid-dot: #1e293b;
+    --sv-surface: #172033;
+    --sv-card-bg: #172033;
+    --sv-surface-glass: rgba(23, 32, 51, 0.95);
+    --sv-surface-secondary: #1e293b;
+    --sv-surface-tertiary: #273449;
+    --sv-th-bg: #1e293b;
+    --sv-row-hover: #1f2b40;
+    --sv-border: #334155;
+    --sv-border-light: #2a3850;
+    --sv-border-focus: #60a5fa;
+    --sv-focus-ring: #93c5fd;
+    --sv-text: #e2e8f0;
+    --sv-text-muted: #a3b1c6;
+    --sv-text-inverse: #0b1220;
+    --sv-primary: #60a5fa;
+    --sv-primary-hover: #93c5fd;
+    --sv-primary-text: var(--sv-primary-text-dark, #60a5fa);
+    --sv-primary-subtle: rgba(96, 165, 250, 0.16);
+    --sv-primary-ring: rgba(96, 165, 250, 0.3);
+    --sv-primary-tint: rgba(96, 165, 250, 0.18);
+    --sv-accent: #a78bfa;
+    --sv-danger-text: #f87171;
+    --sv-danger-subtle: rgba(248, 113, 113, 0.12);
+    --sv-danger-border: rgba(248, 113, 113, 0.4);
+    --sv-warning-text: #fbbf24;
+    --sv-warning-subtle: rgba(251, 191, 36, 0.12);
+    --sv-success-text: #34d399;
+    --sv-success-btn-bg: #34d399;
+    --sv-success-btn-hover: #6ee7b7;
+    --sv-success-btn-text: #052e1f;
+    --sv-hover-overlay: rgba(255, 255, 255, 0.08);
+    --sv-badge-type-bg: rgba(96, 165, 250, 0.18);
+    --sv-badge-type-text: #bfdbfe;
+    --sv-spark: #3b82f6;
+    --sv-cat-bg: #0f172a;
+    --sv-cat-border: #334155;
+    --sv-cat-bar: #475569;
+    --sv-cat-text: #e2e8f0;
+    --sv-na-bg: rgba(245, 158, 11, 0.16);
+    --sv-na-text: #fcd34d;
+    --sv-na-border: rgba(245, 158, 11, 0.4);
+    --sv-na-high-bg: rgba(239, 68, 68, 0.18);
+    --sv-na-high-text: #fca5a5;
+    --sv-na-high-border: rgba(239, 68, 68, 0.45);
+    --sv-port: #64748b;
+    --sv-port-ring: rgba(96, 165, 250, 0.45);
+    --sv-hl-blue: rgba(59, 130, 246, 0.32);
+    --sv-hl-green: rgba(16, 185, 129, 0.3);
+    --sv-hl-amber: rgba(245, 158, 11, 0.3);
+    --sv-hl-rose: rgba(239, 68, 68, 0.32);
+    --sv-hl-purple: rgba(139, 92, 246, 0.34);
+    --sv-col-selected: rgba(96, 165, 250, 0.12);
+    --sv-disc-exact: rgba(16, 185, 129, 0.2);
+    --sv-disc-fuzzy: rgba(245, 158, 11, 0.2);
+    --sv-disc-diff: rgba(239, 68, 68, 0.22);
+    --sv-code-bg: #020617;
+    --sv-code-text: #e2e8f0;
+    --sv-tooltip-bg: #e2e8f0;
+    --sv-tooltip-text: #0f172a;
+    --sv-connector-color: #60a5fa;
+    --sv-connector-hover: #f87171;
+    --sv-connector-hover-glow: rgba(248, 113, 113, 0.5);
+    --sv-suggested: #60a5fa;
+    --sv-suggested-hover: #93c5fd;
+    --sv-suggested-glow: rgba(96, 165, 250, 0.55);
+    --sv-shadow-card: 0 10px 25px -5px rgba(0, 0, 0, 0.5), 0 8px 10px -6px rgba(0, 0, 0, 0.4);
+    --sv-shadow-card-drag: 0 25px 50px -12px rgba(0, 0, 0, 0.7);
+    --sv-shadow-floating: 0 20px 25px -5px rgba(0, 0, 0, 0.5), 0 8px 10px -6px rgba(0, 0, 0, 0.4);
+    --sv-shadow-popover: 0 20px 25px -5px rgba(0, 0, 0, 0.6), 0 8px 10px -6px rgba(0, 0, 0, 0.45);
+    --sv-scrim: rgba(0, 0, 0, 0.5);
+    color-scheme: dark;
+  }
+}
+
+/* Full-window page rules apply only to the gadget page (html.sv-standalone),
+   never to an R Markdown / Quarto page that embeds the widget. */
+html.sv-standalone,
+html.sv-standalone body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+/* Base sideview container: fills its parent (the htmlwidget element) */
+.sideview-container {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 320px;
+  overflow: hidden;
+  background-color: var(--sv-canvas-bg);
+  font-family: var(--sv-font);
+  color: var(--sv-text);
+  user-select: none;
+  box-sizing: border-box;
+}
+
+.sideview-container * {
+  box-sizing: border-box;
+}
+
+/* Gadget page: the container is the whole window */
+.sideview-container.sv-standalone {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: auto;
+  height: auto;
+  min-height: 0;
+}
+
+/* Fullscreen fallback when the Fullscreen API is blocked (RStudio Viewer iframe) */
+.sideview-container.sv-pseudo-fullscreen {
+  position: fixed !important;
+  top: 0 !important;
+  left: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  width: auto !important;
+  height: auto !important;
+  z-index: 2147483000;
+}
+
+/* One wrapping top bar holds the toolbar and palette so they never overlap */
+.sideview-topbar {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  right: 12px;
+  z-index: 130;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.sideview-topbar > * {
+  pointer-events: auto;
+}
+
+/* Untransformed layer above the canvas for maximized cards and popovers */
+.sideview-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 110;
+  pointer-events: none;
+}
+
+.sideview-overlay > * {
+  pointer-events: auto;
+}
+
+/* Infinite Canvas & Panzoom Viewport */
+.sideview-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  cursor: grab;
+  perspective: 1000px;
+  background-color: var(--sv-canvas-bg);
+  background-image: radial-gradient(var(--sv-canvas-grid-dot) 1px, transparent 1px);
+  background-size: 24px 24px;
+  touch-action: none;
+}
+
+.sideview-canvas:active {
+  cursor: grabbing;
+}
+
+.sideview-viewport {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 10000px;
+  height: 10000px;
+  transform-origin: 0 0;
+  pointer-events: auto;
+}
+
+/* Floating Toolbar */
+.sideview-toolbar {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 6px 10px;
+  background: var(--sv-surface-glass);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-lg);
+  box-shadow: var(--sv-shadow-floating);
+}
+
+.sideview-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  padding: 0 10px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--sv-text);
+  background: var(--sv-surface);
+  border: 1px solid var(--sv-border-light);
+  border-radius: var(--sv-radius-sm);
+  cursor: pointer;
+  transition: all var(--sv-transition);
+}
+
+.sideview-btn:hover {
+  background: var(--sv-surface-secondary);
+  border-color: var(--sv-border);
+}
+
+.sideview-btn.active {
+  background: var(--sv-primary-subtle);
+  color: var(--sv-primary-text);
+  border-color: var(--sv-primary);
+}
+
+.sideview-btn-primary {
+  background: var(--sv-primary);
+  color: var(--sv-text-inverse);
+  border-color: var(--sv-primary);
+}
+
+.sideview-btn-primary:hover {
+  background: var(--sv-primary-hover);
+  border-color: var(--sv-primary-hover);
+}
+
+.sideview-toolbar-divider {
+  width: 1px;
+  height: 20px;
+  background: var(--sv-border);
+  margin: 0 4px;
+}
+
+/* Draggable Table Card */
+.sideview-card {
+  position: absolute;
+  width: max-content;
+  min-width: 320px;
+  max-width: 640px;
+  background: var(--sv-surface);
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius);
+  box-shadow: var(--sv-shadow-card);
+  display: flex;
+  flex-direction: column;
+  z-index: 10;
+  cursor: default;
+  transition: box-shadow var(--sv-transition), border-color var(--sv-transition);
+  resize: both;
+  overflow: hidden;
+}
+
+/* After first layout the size is frozen inline, so a user resize (resize: both)
+   drives the body height instead of being capped by max-height. */
+.sideview-card.sv-sized {
+  max-width: none;
+}
+
+.sideview-card.sv-sized .sideview-card-body {
+  max-height: none;
+}
+
+.sideview-card.is-minimized {
+  height: auto !important;
+  min-height: 0;
+  resize: none;
+}
+
+.sideview-card.is-minimized .sideview-card-body {
+  display: none;
+}
+
+/* Maximized cards live in .sideview-overlay (outside the zoom transform) */
+.sideview-card.is-maximized {
+  position: absolute !important;
+  top: calc(var(--sv-topbar-h, 44px) + 20px) !important;
+  left: 12px !important;
+  right: 12px !important;
+  bottom: calc(var(--sv-aibar-h, 50px) + 32px) !important;
+  width: auto !important;
+  max-width: none !important;
+  height: auto !important;
+  max-height: none !important;
+  resize: none;
+  z-index: 1 !important;
+  box-shadow: var(--sv-shadow-max) !important;
+}
+
+.sideview-card.is-maximized .sideview-card-body {
+  max-height: none !important;
+  height: auto !important;
+  flex: 1 1 auto;
+}
+
+.sideview-card.is-dragging {
+  box-shadow: var(--sv-shadow-card-drag);
+  z-index: 50;
+  opacity: 0.96;
+}
+
+.sideview-card.is-selected {
+  border-color: var(--sv-primary);
+  box-shadow: 0 0 0 2px var(--sv-primary-ring), var(--sv-shadow-card);
+}
+
+/* Card Header */
+.sideview-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  background: var(--sv-surface-secondary);
+  border-bottom: 1px solid var(--sv-border);
+  border-top-left-radius: var(--sv-radius);
+  border-top-right-radius: var(--sv-radius);
+  cursor: move;
+}
+
+.sideview-card-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow: hidden;
+}
+
+.sideview-card-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--sv-text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
+.sideview-badge {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 6px;
+  border-radius: 9999px;
+  background: var(--sv-surface-tertiary);
+  color: var(--sv-text-muted);
+}
+
+.sideview-badge-type {
+  background: var(--sv-badge-type-bg);
+  color: var(--sv-badge-type-text);
+}
+
+.sideview-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sideview-icon-btn {
+  background: none;
+  border: none;
+  padding: 4px;
+  border-radius: var(--sv-radius-sm);
+  color: var(--sv-text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  line-height: 1;
+}
+
+/* Inline SVG icons (see icon() in sideview.js) */
+.sv-icon {
+  width: var(--sv-icon-size);
+  height: var(--sv-icon-size);
+  flex-shrink: 0;
+  display: block;
+  pointer-events: none;
+}
+
+.sv-icon-slot {
+  display: inline-flex;
+  vertical-align: -2px;
+}
+
+.sideview-btn .sv-icon-slot,
+.sideview-btn > .sv-icon {
+  display: inline-flex;
+  margin-right: 2px;
+}
+
+.sideview-th-btn .sv-icon {
+  width: var(--sv-icon-size-sm);
+  height: var(--sv-icon-size-sm);
+}
+
+.sideview-ai-icon .sv-icon {
+  width: 18px;
+  height: 18px;
+}
+
+.sideview-icon-btn:hover {
+  background: var(--sv-surface-tertiary);
+  color: var(--sv-text);
+}
+
+.sideview-icon-btn.active {
+  background: var(--sv-primary-subtle);
+  color: var(--sv-primary-text);
+}
+
+/* Card Body */
+.sideview-card-body {
+  position: relative;
+  flex: 1 1 auto;
+  overflow: auto;
+  max-height: 380px;
+  min-height: 0;
+  background: var(--sv-surface);
+  border-bottom-left-radius: var(--sv-radius);
+  border-bottom-right-radius: var(--sv-radius);
+}
+
+/* Scrollable Table with Sticky Headers */
+.sideview-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  text-align: left;
+}
+
+.sideview-table th {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: var(--sv-th-bg);
+  color: var(--sv-text);
+  font-weight: 600;
+  padding: 8px 12px;
+  vertical-align: top;
+  border-bottom: 2px solid var(--sv-border);
+  border-right: 1px solid var(--sv-border-light);
+  white-space: nowrap;
+  user-select: none;
+  min-width: 90px;
+}
+
+/* Draggable Column Boundary Resizer */
+.sideview-col-resizer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 6px;
+  bottom: 0;
+  cursor: col-resize;
+  user-select: none;
+  z-index: 10;
+  background: transparent;
+  transition: background 120ms ease;
+}
+
+.sideview-col-resizer:hover,
+.sideview-col-resizer.is-resizing {
+  background: var(--sv-primary);
+  width: 6px;
+}
+
+.sideview-table th .col-header-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 6px;
+}
+
+.col-header-left {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.col-header-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.col-header-profile {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 6px;
+  min-height: 14px;
+}
+
+/* Inline SVG Header Sparklines */
+.sideview-sparkline {
+  display: block;
+  width: 50px;
+  height: 14px;
+  flex-shrink: 0;
+  overflow: visible;
+}
+
+.sideview-sparkline rect {
+  fill: var(--sv-spark);
+  rx: 1px;
+  transition: fill 120ms ease;
+}
+
+.sideview-sparkline rect:hover {
+  fill: var(--sv-primary);
+}
+
+/* Categorical Distribution Profile */
+.sideview-cat-profile {
+  display: inline-flex;
+  align-items: center;
+  position: relative;
+  width: 50px;
+  height: 14px;
+  background: var(--sv-cat-bg);
+  border-radius: 3px;
+  overflow: hidden;
+  border: 1px solid var(--sv-cat-border);
+  flex-shrink: 0;
+}
+
+.sideview-cat-bar {
+  display: block;
+  height: 100%;
+  background: var(--sv-cat-bar);
+  border-radius: 2px;
+  transition: width 150ms ease;
+}
+
+.sideview-cat-label {
+  position: absolute;
+  left: 3px;
+  font-size: 8px;
+  font-weight: 600;
+  color: var(--sv-cat-text);
+  line-height: 14px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+/* Missingness Badges */
+.sideview-na-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 9999px;
+  background: var(--sv-na-bg);
+  color: var(--sv-na-text);
+  border: 1px solid var(--sv-na-border);
+  white-space: nowrap;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.sideview-na-badge.is-high {
+  background: var(--sv-na-high-bg);
+  color: var(--sv-na-high-text);
+  border-color: var(--sv-na-high-border);
+}
+
+.sideview-col-name {
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.sideview-col-type {
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--sv-text-muted);
+  font-family: var(--sv-font-mono);
+}
+
+/* Column Port for Click-to-Connect & Drag-to-Connect */
+.sideview-col-port {
+  position: relative;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--sv-port);
+  border: 2px solid var(--sv-surface);
+  cursor: crosshair;
+  box-shadow: 0 0 0 1px var(--sv-border);
+  transition: transform 120ms ease, background-color 120ms ease, box-shadow 120ms ease;
+  flex-shrink: 0;
+}
+
+.sideview-col-port::after {
+  content: "";
+  position: absolute;
+  top: -6px;
+  left: -6px;
+  right: -6px;
+  bottom: -6px;
+  cursor: crosshair;
+}
+
+.sideview-col-port:hover,
+.sideview-col-port.connecting {
+  background: var(--sv-primary);
+  box-shadow: 0 0 0 3px var(--sv-port-ring);
+  transform: scale(1.35);
+}
+
+.sideview-col-port.connecting {
+  animation: portPulse 1.2s ease-in-out infinite alternate;
+}
+
+@keyframes portPulse {
+  from {
+    box-shadow: 0 0 0 2px var(--sv-port-ring);
+  }
+  to {
+    box-shadow: 0 0 0 5px var(--sv-port-ring);
+  }
+}
+
+.sideview-table td {
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--sv-border-light);
+  border-right: 1px solid var(--sv-border-light);
+  color: var(--sv-text);
+  white-space: nowrap;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sideview-table tr:hover td {
+  background-color: var(--sv-row-hover);
+}
+
+.sideview-table td.is-number {
+  font-family: var(--sv-font-mono);
+  text-align: right;
+}
+
+/* Cell Highlight Classes */
+.sideview-cell-highlight,
+.sv-highlight-blue {
+  background-color: var(--sv-hl-blue) !important;
+}
+
+.sv-highlight-green {
+  background-color: var(--sv-hl-green) !important;
+}
+
+.sv-highlight-amber {
+  background-color: var(--sv-hl-amber) !important;
+}
+
+.sv-highlight-rose {
+  background-color: var(--sv-hl-rose) !important;
+}
+
+.sv-highlight-purple {
+  background-color: var(--sv-hl-purple) !important;
+}
+
+.sideview-col-selected {
+  background-color: var(--sv-col-selected) !important;
+}
+
+/* Discrepancy Highlighting */
+.sideview-discrepancy-exact {
+  background-color: var(--sv-disc-exact) !important;
+  border-left: 3px solid var(--sv-success) !important;
+}
+
+.sideview-discrepancy-fuzzy {
+  background-color: var(--sv-disc-fuzzy) !important;
+  border-left: 3px solid var(--sv-warning) !important;
+}
+
+.sideview-discrepancy-diff {
+  background-color: var(--sv-disc-diff) !important;
+  border-left: 3px solid var(--sv-danger) !important;
+}
+
+/* Inline Column Renaming Input */
+.sideview-rename-input {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 4px;
+  border: 1px solid var(--sv-primary);
+  border-radius: var(--sv-radius-sm);
+  outline: none;
+  background: var(--sv-surface);
+  color: var(--sv-text);
+  width: 100%;
+}
+
+/* SVG Connector Overlay */
+.sideview-connector-svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 25;
+  overflow: visible;
+}
+
+.sideview-connector-path {
+  fill: none;
+  stroke: var(--sv-connector-color);
+  stroke-width: 3px;
+  stroke-linecap: round;
+  /* Clicks go to the hit layer below the cards, so card controls stay usable. */
+  pointer-events: none;
+  transition: stroke 150ms ease, stroke-width 150ms ease;
+}
+
+/* Click targets for splines: same geometry, wider, invisible, below the cards. */
+.sideview-connector-hitlayer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 5;
+  overflow: visible;
+}
+
+.sideview-connector-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 14px;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+
+.sideview-connector-path.is-hover {
+  stroke: var(--sv-connector-hover);
+  stroke-width: 5px;
+  filter: drop-shadow(0 0 4px var(--sv-connector-hover-glow));
+}
+
+.sideview-connector-path.active {
+  stroke-dasharray: 6 4;
+  animation: svDash 1s linear infinite;
+}
+
+@keyframes svDash {
+  to {
+    stroke-dashoffset: -20;
+  }
+}
+
+.sideview-connector-draft {
+  fill: none;
+  stroke: var(--sv-primary);
+  stroke-width: 2.5px;
+  stroke-dasharray: 4 4;
+  opacity: 0.85;
+  /* The draft end follows the cursor; it must not swallow the click on the target port. */
+  pointer-events: none;
+}
+
+/* Color Highlighter Palette */
+.sideview-palette {
+  position: relative;
+  margin-left: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--sv-surface-glass);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-lg);
+  box-shadow: var(--sv-shadow-floating);
+}
+
+.sideview-palette-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--sv-text-muted);
+  margin-right: 4px;
+}
+
+.sideview-swatch {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 2px solid var(--sv-surface);
+  box-shadow: 0 0 0 1px var(--sv-border);
+  cursor: pointer;
+  transition: transform 120ms ease;
+}
+
+.sideview-swatch:hover {
+  transform: scale(1.2);
+}
+
+.sideview-swatch.active {
+  box-shadow: 0 0 0 2px var(--sv-primary);
+  transform: scale(1.15);
+}
+
+.sideview-swatch-blue { background: var(--sv-swatch-blue); }
+.sideview-swatch-green { background: var(--sv-swatch-green); }
+.sideview-swatch-amber { background: var(--sv-swatch-amber); }
+.sideview-swatch-rose { background: var(--sv-swatch-rose); }
+.sideview-swatch-purple { background: var(--sv-swatch-purple); }
+.sideview-swatch-clear {
+  background: var(--sv-surface-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--sv-text-muted);
+}
+.sideview-swatch-clear .sv-icon {
+  width: var(--sv-icon-size-sm);
+  height: var(--sv-icon-size-sm);
+}
+
+/* Action Drawer */
+.sideview-drawer {
+  position: absolute;
+  top: calc(var(--sv-topbar-h, 44px) + 20px);
+  right: 12px;
+  width: 380px;
+  max-width: calc(100% - 24px);
+  max-height: calc(100% - var(--sv-topbar-h, 44px) - var(--sv-aibar-h, 50px) - 52px);
+  background: var(--sv-surface);
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-lg);
+  box-shadow: var(--sv-shadow-floating);
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transition: transform 200ms ease, opacity 200ms ease;
+}
+
+.sideview-drawer.collapsed {
+  transform: translateX(calc(100% + 20px));
+  opacity: 0;
+  pointer-events: none;
+}
+
+.sideview-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  background: var(--sv-surface-secondary);
+  border-bottom: 1px solid var(--sv-border);
+}
+
+.sideview-drawer-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sv-text);
+}
+
+.sideview-drawer-tabs {
+  display: flex;
+  background: var(--sv-surface-tertiary);
+  border-bottom: 1px solid var(--sv-border);
+  padding: 4px 6px 0 6px;
+  gap: 3px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.sideview-drawer-tab {
+  flex-shrink: 0;
+  padding: 6px 10px;
+  font-size: 11px;
+  font-weight: 500;
+  background: transparent;
+  border: none;
+  color: var(--sv-text-muted);
+  cursor: pointer;
+  border-top-left-radius: var(--sv-radius-sm);
+  border-top-right-radius: var(--sv-radius-sm);
+  white-space: nowrap;
+}
+
+.sideview-drawer-tab.active {
+  background: var(--sv-surface);
+  color: var(--sv-primary-text);
+  font-weight: 600;
+}
+
+.sideview-drawer-content {
+  padding: 12px 14px;
+  overflow-y: auto;
+  font-size: 13px;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.sideview-code-block {
+  background: var(--sv-code-bg);
+  color: var(--sv-code-text);
+  padding: 10px 12px;
+  border-radius: var(--sv-radius);
+  font-family: var(--sv-font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-x: auto;
+  margin: 10px 0;
+  text-align: left;
+  /* The drawer is narrow: wrap long pipeline lines instead of hiding them. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.sideview-drawer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--sv-border);
+  background: var(--sv-surface-secondary);
+}
+
+.sideview-drawer-actions .sideview-btn {
+  flex: 1 1 auto;
+  min-width: fit-content;
+  text-align: center;
+  font-size: 11px;
+  padding: 5px 8px;
+  white-space: nowrap;
+}
+
+/* Pipeline tab: undo/redo bar, step list, and the step-count badge */
+.sideview-container .sideview-step-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  margin-left: 5px;
+  padding: 0 4px;
+  border-radius: 9999px;
+  background: var(--sv-primary);
+  color: var(--sv-text-inverse);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.sideview-container .sideview-step-badge:empty {
+  display: none;
+}
+
+.sideview-container .sideview-pipeline-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.sideview-container .sideview-pipeline-bar .sideview-icon-btn:disabled,
+.sideview-container .sideview-step .sideview-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.sideview-container .sideview-pipe-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--sv-text-muted);
+}
+
+.sideview-container .sideview-step-count {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--sv-text-muted);
+}
+
+.sideview-container .sideview-step-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sideview-container .sideview-step {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border: 1px solid var(--sv-border-light);
+  border-radius: var(--sv-radius-sm);
+  background: var(--sv-surface);
+  font-size: 12px;
+}
+
+.sideview-container .sideview-step.is-disabled .sideview-step-text {
+  color: var(--sv-text-muted);
+  text-decoration: line-through;
+}
+
+.sideview-container .sideview-step-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sideview-container .sideview-step-table {
+  font-family: var(--sv-font-mono);
+  font-weight: 600;
+  color: var(--sv-primary-text);
+}
+
+.sideview-container .sideview-step-empty {
+  padding: 8px;
+  font-size: 12px;
+  color: var(--sv-text-muted);
+}
+
+.sideview-container .sideview-step select,
+.sideview-container .sideview-pipe-select {
+  font-size: 11px;
+  padding: 1px 2px;
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-sm);
+  background: var(--sv-surface);
+  color: var(--sv-text);
+}
+
+/* Join diagnostics: one line under a join step, full report in the Discrepancy tab */
+.sideview-container .sideview-step.has-diag {
+  flex-wrap: wrap;
+}
+
+.sideview-container .sideview-step-diag {
+  flex: 1 0 100%;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: var(--sv-radius-sm);
+  background: transparent;
+  color: var(--sv-text-muted);
+  font: inherit;
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sideview-container .sideview-step-diag:hover {
+  background: var(--sv-hover-overlay);
+}
+
+.sideview-container .sideview-step-diag svg {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 auto;
+}
+
+.sideview-container .sideview-step-diag.is-ok {
+  color: var(--sv-success-text);
+}
+
+.sideview-container .sideview-step-diag.is-warn {
+  color: var(--sv-warning-text);
+  background: var(--sv-warning-subtle);
+}
+
+.sideview-container .sideview-step-diag.is-error {
+  color: var(--sv-danger-text);
+  background: var(--sv-danger-subtle);
+}
+
+.sideview-container .sideview-step-diag.is-pending {
+  cursor: default;
+}
+
+.sideview-container .sideview-joincheck {
+  margin-bottom: 12px;
+  padding: 10px;
+  border: 1px solid var(--sv-border-light);
+  border-left: 3px solid var(--sv-success-text);
+  border-radius: var(--sv-radius-sm);
+  background: var(--sv-surface);
+  font-size: 12px;
+  color: var(--sv-text);
+}
+
+.sideview-container .sideview-joincheck:empty {
+  display: none;
+}
+
+.sideview-container .sideview-joincheck.is-warn {
+  border-left-color: var(--sv-warning);
+}
+
+.sideview-container .sideview-joincheck.is-error {
+  border-left-color: var(--sv-danger);
+}
+
+.sideview-container .sideview-joincheck-title {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.sideview-container .sideview-joincheck code {
+  font-family: var(--sv-font-mono);
+  font-size: 11px;
+}
+
+.sideview-container .sideview-joincheck-stats {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px 10px;
+  margin: 0 0 8px;
+}
+
+.sideview-container .sideview-joincheck-stats dt {
+  color: var(--sv-text-muted);
+}
+
+.sideview-container .sideview-joincheck-stats dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.sideview-container .sideview-joincheck-rows {
+  width: 100%;
+  margin-bottom: 8px;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.sideview-container .sideview-joincheck-rows th,
+.sideview-container .sideview-joincheck-rows td {
+  padding: 2px 6px;
+  border-bottom: 1px solid var(--sv-border-light);
+  text-align: left;
+  font-weight: 400;
+}
+
+.sideview-container .sideview-joincheck-rows td:last-child {
+  text-align: right;
+}
+
+.sideview-container .sideview-joincheck-rows tr.is-current td {
+  font-weight: 600;
+  background: var(--sv-primary-subtle);
+}
+
+.sideview-container .sideview-joincheck-list {
+  margin: 0 0 6px;
+  padding-left: 16px;
+}
+
+.sideview-container .sideview-joincheck-warnings li {
+  color: var(--sv-warning-text);
+}
+
+.sideview-container .sideview-joincheck-errors li {
+  color: var(--sv-danger-text);
+}
+
+/* Builder tabs (Filter, Arrange, Mutate, Recode, Summarise) */
+.sideview-container .sideview-builder {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sideview-container .sideview-builder-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--sv-text-muted);
+}
+
+.sideview-container .sideview-builder select,
+.sideview-container .sideview-builder input[type="text"],
+.sideview-container .sideview-builder textarea {
+  font-family: var(--sv-font);
+  font-size: 12px;
+  font-weight: 400;
+  padding: 4px 6px;
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-sm);
+  background: var(--sv-surface);
+  color: var(--sv-text);
+  min-width: 0;
+}
+
+.sideview-container .sideview-builder textarea {
+  font-family: var(--sv-font-mono);
+  resize: vertical;
+}
+
+.sideview-container .sideview-builder-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sideview-container .sideview-builder-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sideview-container .sideview-builder-row > select,
+.sideview-container .sideview-builder-row > input {
+  flex: 1 1 0;
+}
+
+.sideview-container .sideview-builder-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.sideview-container .sideview-builder > .sideview-btn {
+  align-self: flex-start;
+}
+
+.sideview-container .sideview-builder-hint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--sv-text-muted);
+}
+
+.sideview-container .sideview-col-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.sideview-container .sideview-col-chip {
+  font-family: var(--sv-font-mono);
+  font-size: 11px;
+  padding: 2px 6px;
+  border: 1px solid var(--sv-border-light);
+  border-radius: 9999px;
+  background: var(--sv-surface-secondary);
+  color: var(--sv-text);
+  cursor: pointer;
+}
+
+.sideview-container .sideview-col-chip:hover {
+  border-color: var(--sv-primary);
+  color: var(--sv-primary-text);
+}
+
+/* Floating Natural Language AI Prompt Bar */
+.sideview-ai-bar {
+  position: absolute;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 130;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: min(calc(100% - 24px), 640px);
+  padding: 8px 12px;
+  background: var(--sv-surface-glass);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--sv-border);
+  border-radius: 9999px;
+  box-shadow: var(--sv-shadow-floating);
+  transition: all var(--sv-transition);
+}
+
+.sideview-ai-bar:focus-within {
+  border-color: var(--sv-border-focus);
+  box-shadow: 0 0 0 3px var(--sv-primary-ring), var(--sv-shadow-floating);
+}
+
+.sideview-ai-icon {
+  color: var(--sv-accent);
+  font-size: 18px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.sideview-ai-input {
+  flex: 1;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 13px;
+  color: var(--sv-text);
+  font-family: var(--sv-font);
+}
+
+.sideview-ai-input::placeholder {
+  color: var(--sv-text-muted);
+}
+
+.sideview-ai-send {
+  background: var(--sv-primary);
+  color: var(--sv-text-inverse);
+  border: none;
+  border-radius: 9999px;
+  padding: 6px 14px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--sv-transition);
+  flex-shrink: 0;
+}
+
+.sideview-ai-send:hover {
+  background: var(--sv-primary-hover);
+}
+
+.sideview-ai-send:disabled,
+.sideview-chat-send:disabled {
+  opacity: 0.65;
+  cursor: progress;
+}
+
+/* Busy: a thin animated bar along the AI bar while R waits on the model */
+.sideview-ai-bar.is-busy {
+  background-image: linear-gradient(90deg, transparent 0%, var(--sv-primary) 50%, transparent 100%);
+  background-size: 40% 2px;
+  background-repeat: no-repeat;
+  background-position: -40% 100%;
+  animation: sv-ai-busy 1.2s linear infinite;
+}
+
+@keyframes sv-ai-busy {
+  to { background-position: 140% 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sideview-ai-bar.is-busy { animation: none; background-position: 50% 100%; }
+}
+
+/* Snap Guide Indicator */
+.sideview-snap-guide {
+  position: absolute;
+  background-color: var(--sv-primary);
+  opacity: 0.7;
+  pointer-events: none;
+  z-index: 30;
+}
+
+.sideview-snap-guide-h {
+  height: 1px;
+  left: 0;
+  right: 0;
+}
+
+.sideview-snap-guide-v {
+  width: 1px;
+  top: 0;
+  bottom: 0;
+}
+
+
+/* Toast Notifications */
+.sideview-toast-stack {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--sv-aibar-h, 50px) + 32px);
+  transform: translateX(-50%);
+  z-index: 1000;
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+  width: min(calc(100% - 24px), 480px);
+}
+
+.sideview-toast {
+  position: relative;
+  transform: translateY(12px);
+  background: var(--sv-card-bg);
+  color: var(--sv-text);
+  border: 1px solid var(--sv-border);
+  padding: 10px 18px;
+  border-radius: var(--sv-radius-md);
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: var(--sv-shadow-floating);
+  z-index: 1000;
+  opacity: 0;
+  transition: opacity 200ms ease, transform 200ms ease;
+  pointer-events: none;
+  max-width: 480px;
+  text-align: center;
+  white-space: pre-line;
+}
+
+.sideview-toast.visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.sideview-toast-success {
+  border-left: 4px solid var(--sv-success);
+}
+
+.sideview-toast-info {
+  border-left: 4px solid var(--sv-primary);
+}
+
+.sideview-toast-warning {
+  border-left: 4px solid var(--sv-warning);
+}
+
+.sideview-toast-danger {
+  border-left: 4px solid var(--sv-danger);
+}
+
+/* Danger / Clear Button */
+.sideview-btn-danger {
+  color: var(--sv-danger-text);
+  border-color: var(--sv-danger-border);
+}
+
+.sideview-btn-danger:hover {
+  background: var(--sv-danger-subtle);
+  border-color: var(--sv-danger-text);
+}
+
+/* Auto-clear Checkbox */
+.sideview-autoclear-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--sv-text-muted);
+  cursor: pointer;
+  user-select: none;
+  margin-left: 6px;
+}
+
+.sideview-autoclear-toggle {
+  cursor: pointer;
+  accent-color: var(--sv-primary);
+}
+
+/* Column Header Tools & Buttons */
+.sideview-th-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  color: var(--sv-text-muted);
+  font-size: 11px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: var(--sv-radius-sm);
+  cursor: pointer;
+  opacity: 0.6;
+  transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
+}
+
+.sideview-th-btn:hover {
+  opacity: 1;
+  background: var(--sv-hover-overlay);
+  color: var(--sv-text);
+}
+
+.sideview-th-btn.active {
+  opacity: 1;
+  color: var(--sv-primary-text);
+  font-weight: bold;
+}
+
+.sideview-filter-btn.active {
+  background: var(--sv-primary-tint);
+  color: var(--sv-primary-text);
+  opacity: 1;
+}
+
+/* Floating Filter Popover */
+.sideview-filter-popover {
+  position: absolute;
+  background: var(--sv-surface) !important;
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-md);
+  box-shadow: var(--sv-shadow-popover) !important;
+  padding: 12px 14px;
+  z-index: 9999 !important;
+  width: 230px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-family: var(--sv-font);
+  font-size: 12px;
+  color: var(--sv-text) !important;
+  animation: popoverFadeIn 0.15s ease-out;
+}
+
+@keyframes popoverFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.sideview-filter-popover-header {
+  font-weight: 600;
+  color: var(--sv-text);
+  font-size: 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.sideview-filter-select, .sideview-filter-input {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-sm);
+  font-size: 12px;
+  background: var(--sv-surface) !important;
+  color: var(--sv-text) !important;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.sideview-filter-select:focus, .sideview-filter-input:focus {
+  border-color: var(--sv-primary);
+}
+
+.sideview-filter-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.sideview-filter-apply {
+  background: var(--sv-primary);
+  color: var(--sv-text-inverse);
+  border: none;
+  border-radius: var(--sv-radius-sm);
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.sideview-filter-clear {
+  background: transparent;
+  color: var(--sv-text-muted);
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-sm);
+  padding: 4px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+/* Row Filtered State */
+.sideview-row-filtered {
+  display: none !important;
+}
+
+
+/* Virtual Scrolling Table & Viewport */
+.sideview-table-viewport {
+  position: relative;
+  overflow: auto;
+  max-height: 380px;
+  width: 100%;
+}
+
+.sideview-card.sv-sized .sideview-table-viewport,
+.sideview-card.is-maximized .sideview-table-viewport {
+  max-height: none;
+}
+
+/* Fixed layout keeps widths stable while rows are recycled; the table grows past
+   100% when the columns need more room (CSS 2.1 17.5.2.1). */
+.sideview-table-virtual thead th {
+  width: 120px;
+}
+
+.sideview-row-loading td {
+  color: var(--sv-text-muted);
+}
+
+.sideview-table-virtual {
+  table-layout: fixed;
+  width: 100%;
+}
+
+.sideview-table-virtual tbody tr,
+.sideview-table.sideview-table-virtual tbody tr {
+  height: 28px;
+  box-sizing: border-box;
+}
+
+.sideview-table-virtual tbody td,
+.sideview-table.sideview-table-virtual tbody td {
+  height: 28px;
+  box-sizing: border-box;
+}
+
+/* Virtual Spacers to maintain accurate scroll height across 100k+ rows */
+.sideview-virtual-spacer {
+  padding: 0 !important;
+  margin: 0 !important;
+  border: none !important;
+  background: transparent !important;
+  pointer-events: none;
+}
+
+.sideview-virtual-spacer td {
+  padding: 0 !important;
+  margin: 0 !important;
+  border: none !important;
+  background: transparent !important;
+  line-height: 0 !important;
+  font-size: 0 !important;
+  height: inherit;
+}
+
+.sideview-virtual-spacer-top td,
+.sideview-virtual-spacer-bottom td {
+  border-bottom: none !important;
+  border-top: none !important;
+}
+
+
+/* Animated Suggested Splines & Discrepancy Auto-Resolution UI */
+@keyframes dashMove {
+  to {
+    stroke-dashoffset: -12;
+  }
+}
+
+.sideview-spline-suggested {
+  stroke-dasharray: 6, 6;
+  animation: dashMove 1.5s linear infinite;
+  cursor: pointer;
+  stroke: var(--sv-suggested);
+  opacity: 0.65;
+  fill: none;
+  stroke-width: 2.5px;
+  stroke-linecap: round;
+  pointer-events: none;
+  transition: opacity 0.2s ease, stroke-width 0.2s ease, stroke 0.2s ease;
+}
+
+.sideview-spline-suggested.is-hover {
+  opacity: 1;
+  stroke-width: 3.5px;
+  stroke: var(--sv-suggested-hover);
+  filter: drop-shadow(0 0 5px var(--sv-suggested-glow));
+}
+
+/* Tooltip for suggested splines */
+.sideview-suggested-tooltip {
+  position: absolute;
+  z-index: 1000;
+  background: var(--sv-tooltip-bg);
+  color: var(--sv-tooltip-text);
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  pointer-events: none;
+  box-shadow: var(--sv-shadow-tooltip);
+  white-space: nowrap;
+}
+
+/* Apply Suggested Cleanups button */
+.sideview-btn-auto-clean {
+  background-color: var(--sv-success-btn-bg);
+  color: var(--sv-success-btn-text);
+  border: 1px solid var(--sv-success-btn-bg);
+  padding: 6px 12px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.sideview-btn-auto-clean:hover {
+  background-color: var(--sv-success-btn-hover);
+  border-color: var(--sv-success-btn-hover);
+}
+
+.sideview-discrepancy-card {
+  background: var(--sv-surface-secondary);
+  border: 1px solid var(--sv-border-light);
+  border-radius: var(--sv-radius);
+  padding: 12px;
+  margin-top: 10px;
+}
+
+.sideview-discrepancy-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--sv-text-muted);
+}
+
+
+/* Conversational Multi-Turn AI Copilot Drawer */
+.sideview-chat-pane {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 280px;
+  gap: 8px;
+}
+
+.sideview-chat-messages {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 8px 4px;
+  max-height: 320px;
+  min-height: 180px;
+}
+
+.sideview-chat-bubble {
+  max-width: 90%;
+  padding: 8px 12px;
+  border-radius: var(--sv-radius);
+  font-size: 12px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.sideview-chat-user {
+  align-self: flex-end;
+  background-color: var(--sv-primary);
+  color: var(--sv-text-inverse);
+  border-bottom-right-radius: 2px;
+}
+
+.sideview-chat-assistant {
+  align-self: flex-start;
+  background-color: var(--sv-surface-secondary);
+  color: var(--sv-text);
+  border: 1px solid var(--sv-border-light);
+  border-bottom-left-radius: 2px;
+}
+
+.sideview-chat-code {
+  background: var(--sv-code-bg);
+  color: var(--sv-code-text);
+  padding: 8px 10px;
+  border-radius: var(--sv-radius-sm);
+  font-family: var(--sv-font-mono);
+  font-size: 11px;
+  line-height: 1.4;
+  margin: 6px 0 4px 0;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.sideview-chat-code-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+
+.sideview-chat-code-actions .sideview-btn {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.sideview-chat-input-wrap {
+  display: flex;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--sv-border-light);
+  margin-top: auto;
+}
+
+.sideview-chat-input {
+  flex: 1;
+  padding: 6px 10px;
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-sm);
+  font-size: 12px;
+  font-family: var(--sv-font);
+  background: var(--sv-surface);
+  color: var(--sv-text);
+  outline: none;
+}
+
+.sideview-chat-input:focus {
+  border-color: var(--sv-primary);
+}
+
+.sideview-chat-send {
+  height: 32px;
+  padding: 0 12px;
+  font-size: 12px;
+  border-radius: var(--sv-radius-sm);
+}
+
+/* Narrow windows: the drawer becomes a bottom sheet */
+.sideview-container.sv-narrow .sideview-drawer {
+  top: auto;
+  left: 12px;
+  right: 12px;
+  width: auto;
+  max-width: none;
+  bottom: calc(var(--sv-aibar-h, 50px) + 32px);
+  /* A fixed height keeps the sheet's top edge (and its undo/redo buttons)
+     still while steps are added or undone; the content scrolls instead. */
+  height: min(55%, calc(100% - var(--sv-topbar-h, 44px) - var(--sv-aibar-h, 50px) - 52px));
+  max-height: min(55%, calc(100% - var(--sv-topbar-h, 44px) - var(--sv-aibar-h, 50px) - 52px));
+}
+
+.sideview-container.sv-narrow .sideview-drawer.collapsed {
+  transform: translateY(calc(100% + 120px));
+}
+
+.sideview-container.sv-narrow .sideview-palette-label {
+  display: none;
+}
+
+/* ---- Accessibility -------------------------------------------------------- */
+
+/* Visible keyboard focus on every control (mouse clicks keep no ring). */
+.sideview-container :focus-visible {
+  outline: 2px solid var(--sv-focus-ring);
+  outline-offset: 2px;
+}
+
+.sideview-container .sideview-ai-input:focus-visible,
+.sideview-container .sideview-rename-input:focus-visible {
+  outline: none;
+}
+
+/* Swatches are real buttons (keyboard-reachable, aria-pressed) */
+.sideview-container button.sideview-swatch {
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+}
+
+.sideview-container .sideview-swatch[aria-pressed="true"] {
+  box-shadow: 0 0 0 2px var(--sv-primary);
+  transform: scale(1.15);
+}
+
+/* Keyboard shortcut overlay ("?") */
+.sideview-container .sideview-shortcuts-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 140;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: var(--sv-scrim);
+}
+
+.sideview-container .sideview-shortcuts {
+  width: min(100%, 420px);
+  max-height: 100%;
+  overflow: auto;
+  padding: 14px 16px;
+  background: var(--sv-surface);
+  color: var(--sv-text);
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-lg);
+  box-shadow: var(--sv-shadow-popover);
+  font-size: 13px;
+}
+
+.sideview-container .sideview-shortcuts-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-weight: 600;
+}
+
+.sideview-container .sideview-shortcuts dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 14px;
+  margin: 0;
+}
+
+.sideview-container .sideview-shortcuts dt {
+  white-space: nowrap;
+}
+
+.sideview-container .sideview-shortcuts dd {
+  margin: 0;
+  color: var(--sv-text-muted);
+}
+
+.sideview-container .sideview-shortcuts kbd {
+  display: inline-block;
+  min-width: 20px;
+  padding: 1px 6px;
+  font-family: var(--sv-font-mono);
+  font-size: 11px;
+  text-align: center;
+  color: var(--sv-text);
+  background: var(--sv-surface-secondary);
+  border: 1px solid var(--sv-border);
+  border-bottom-width: 2px;
+  border-radius: var(--sv-radius-sm);
+}
+
+/* ---- Canvas navigation: zoom-to-card, minimap, card search -------------- */
+
+.sideview-container .sideview-card.sv-card-focus {
+  outline: 3px solid var(--sv-focus-ring);
+  outline-offset: 3px;
+}
+
+.sideview-container .sideview-table th.sv-col-focus {
+  background: var(--sv-primary-tint);
+  box-shadow: inset 0 -2px 0 var(--sv-primary);
+}
+
+/* Bottom-left overview. Below the overlay (maximized cards, popovers, z 110)
+   and the drawer / AI bar, so it never covers working controls. */
+.sideview-container .sideview-minimap {
+  position: absolute;
+  left: 16px;
+  bottom: 20px;
+  z-index: 105;
+  width: 176px;
+  height: 116px;
+  padding: 4px;
+  background: var(--sv-surface-glass);
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-lg);
+  box-shadow: var(--sv-shadow-floating);
+  box-sizing: border-box;
+}
+
+/* Mid-width windows: icon-only Fullscreen keeps the toolbar on one row. */
+.sideview-container.sv-compact .sideview-toolbar .sideview-btn-label {
+  display: none;
+}
+
+.sideview-container.sv-compact .sideview-minimap {
+  bottom: calc(var(--sv-aibar-h, 50px) + 32px);
+}
+
+.sideview-container.sv-narrow .sideview-minimap,
+.sideview-container .sideview-minimap.is-empty {
+  display: none;
+}
+
+.sideview-container .sideview-minimap-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.sideview-container .sideview-minimap-card {
+  fill: var(--sv-surface-tertiary);
+  stroke: var(--sv-text-muted);
+  stroke-width: 1;
+}
+
+.sideview-container .sideview-minimap-card:hover {
+  fill: var(--sv-primary-tint);
+  stroke: var(--sv-primary);
+}
+
+.sideview-container .sideview-minimap-view {
+  fill: var(--sv-primary-tint);
+  stroke: var(--sv-primary);
+  stroke-width: 1.5;
+  pointer-events: none;
+}
+
+.sideview-container .sideview-minimap-toggle {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  z-index: 1;
+  background: var(--sv-surface);
+  border-radius: var(--sv-radius-sm);
+}
+
+.sideview-container .sideview-minimap.is-collapsed {
+  width: auto;
+  height: auto;
+  padding: 2px;
+}
+
+.sideview-container .sideview-minimap.is-collapsed .sideview-minimap-svg {
+  display: none;
+}
+
+.sideview-container .sideview-minimap.is-collapsed .sideview-minimap-toggle {
+  position: static;
+}
+
+/* Ctrl+K search dialog */
+.sideview-container .sideview-search-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 140;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: max(16px, calc(var(--sv-topbar-h, 44px) + 24px)) 16px 16px;
+  background: var(--sv-scrim);
+}
+
+.sideview-container .sideview-search {
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 480px);
+  max-height: 100%;
+  background: var(--sv-surface);
+  color: var(--sv-text);
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-lg);
+  box-shadow: var(--sv-shadow-popover);
+  font-size: 13px;
+  overflow: hidden;
+}
+
+.sideview-container .sideview-search-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--sv-border-light);
+  color: var(--sv-text-muted);
+}
+
+.sideview-container .sideview-search-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--sv-text);
+  font: inherit;
+  font-size: 14px;
+}
+
+.sideview-container .sideview-search-list {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  max-height: 320px;
+  position: relative;
+}
+
+.sideview-container .sideview-search-list [role="option"] {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--sv-radius-sm);
+  cursor: pointer;
+}
+
+.sideview-container .sideview-search-list [role="option"]:hover {
+  background: var(--sv-hover-overlay);
+}
+
+.sideview-container .sideview-search-list [role="option"][aria-selected="true"] {
+  background: var(--sv-primary-subtle);
+  color: var(--sv-text);
+}
+
+.sideview-container .sideview-search-name {
+  font-weight: 600;
+}
+
+.sideview-container .sideview-search-col {
+  font-family: var(--sv-font-mono);
+  font-size: 12px;
+  color: var(--sv-primary-text);
+}
+
+.sideview-container .sideview-search-meta {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--sv-text-muted);
+  white-space: nowrap;
+}
+
+.sideview-container .sideview-search-empty {
+  padding: 10px 8px;
+  color: var(--sv-text-muted);
+}
+
+.sideview-container .sideview-search-hint {
+  padding: 6px 12px;
+  border-top: 1px solid var(--sv-border-light);
+  font-size: 11px;
+  color: var(--sv-text-muted);
+}
+
+.sideview-container .sideview-search-hint kbd {
+  padding: 0 4px;
+  font-family: var(--sv-font-mono);
+  font-size: 10px;
+  background: var(--sv-surface-secondary);
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-sm);
+}
+
+/* Respect the OS "reduce motion" setting: no dash/pulse animations or slides. */
+@media (prefers-reduced-motion: reduce) {
+  .sideview-container *,
+  .sideview-container *::before,
+  .sideview-container *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* The container takes focus on click (tabindex=-1) for keyboard shortcuts. */
+.sideview-container:focus {
+  outline: none;
+}
+
+.sideview-container .sideview-btn-icon {
+  padding: 0 8px;
+}
+
+/* ---- Column inspector (Inspect tab) ---------------------------------------- */
+.sideview-container .sideview-inspector {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--sv-text);
+}
+
+.sideview-container .sideview-inspect-pick {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.sideview-container .sideview-inspect-pick select {
+  width: 100%;
+  min-width: 0;
+}
+
+.sideview-container .sideview-inspect-body {
+  padding: 10px;
+  border: 1px solid var(--sv-border-light);
+  border-radius: var(--sv-radius-sm);
+  background: var(--sv-surface);
+  min-width: 0;
+}
+
+.sideview-container .sideview-inspect-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 4px;
+  min-width: 0;
+}
+
+.sideview-container .sideview-inspect-name {
+  font-weight: 600;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.sideview-container .sideview-inspect-kind {
+  padding: 1px 6px;
+  border-radius: var(--sv-radius-sm);
+  background: var(--sv-badge-type-bg);
+  color: var(--sv-badge-type-text);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.sideview-container .sideview-inspect-label {
+  margin: 0 0 6px;
+  color: var(--sv-text-muted);
+  font-style: italic;
+}
+
+.sideview-container .sideview-inspect-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 4px 12px;
+  margin: 6px 0 10px;
+}
+
+.sideview-container .sideview-inspect-stats > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid var(--sv-border-light);
+  padding: 2px 0;
+}
+
+.sideview-container .sideview-inspect-stats dt {
+  color: var(--sv-text-muted);
+}
+
+.sideview-container .sideview-inspect-stats dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.sideview-container .sideview-inspect-hist {
+  margin: 0 0 10px;
+}
+
+.sideview-container .sideview-inspect-hist svg {
+  display: block;
+  width: 100%;
+  height: 72px;
+  border-bottom: 1px solid var(--sv-border);
+}
+
+.sideview-container .sideview-inspect-bar {
+  fill: var(--sv-primary);
+  opacity: 0.75;
+}
+
+.sideview-container .sideview-inspect-bar:hover {
+  opacity: 1;
+}
+
+.sideview-container .sideview-inspect-hist figcaption {
+  display: flex;
+  justify-content: space-between;
+  color: var(--sv-text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sideview-container .sideview-inspect-section {
+  margin: 8px 0 4px;
+  font-weight: 600;
+}
+
+.sideview-container .sideview-inspect-top {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.sideview-container .sideview-inspect-top li {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(40px, 1fr) max-content;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.sideview-container .sideview-inspect-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+  font-family: var(--sv-font-mono);
+  font-size: 11px;
+}
+
+.sideview-container .sideview-inspect-value em {
+  font-family: var(--sv-font);
+  color: var(--sv-text-muted);
+}
+
+.sideview-container .sideview-inspect-track {
+  height: 8px;
+  border-radius: var(--sv-radius-sm);
+  background: var(--sv-surface-secondary);
+  overflow: hidden;
+}
+
+.sideview-container .sideview-inspect-fill {
+  display: block;
+  height: 100%;
+  background: var(--sv-primary);
+  opacity: 0.6;
+}
+
+.sideview-container .sideview-inspect-n {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.sideview-container .sideview-inspect-pct {
+  color: var(--sv-text-muted);
+}
+
+.sideview-container .sideview-inspect-issues {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.sideview-container .sideview-inspect-issues li,
+.sideview-container .sideview-inspect-ok {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  padding: 2px 0;
+}
+
+.sideview-container .sideview-inspect-issues .sv-icon {
+  flex: none;
+  margin-top: 1px;
+  color: var(--sv-warning-text);
+}
+
+.sideview-container .sideview-inspect-ok .sv-icon {
+  flex: none;
+  margin-top: 1px;
+  color: var(--sv-success-text);
+}
+
+/* A saved or embedded widget has no R session: hide the buttons that need one (#44). */
+.sideview-container.sv-embedded .sideview-drawer-actions [data-r-only] {
+  display: none;
+}

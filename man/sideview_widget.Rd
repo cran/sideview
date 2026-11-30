@@ -11,7 +11,11 @@ sideview_widget(
   elementId = NULL,
   options = list(),
   theme = "auto",
-  state = NULL
+  state = NULL,
+  cdisc = "auto",
+  code_style = c("dplyr", "pharmaverse"),
+  max_rows = 5000,
+  view = getOption("sideview.view", "canvas")
 )
 }
 \arguments{
@@ -24,8 +28,10 @@ sideview_widget(
 
 \item{elementId}{Optional HTML element identifier.}
 
-\item{options}{Named list of canvas options (e.g. \code{snapToEdge},
-\code{snapThreshold}, \code{minScale}, \code{maxScale}).}
+\item{options}{Named list of canvas options (e.g. \code{shortcuts = FALSE} to start with
+the single-key shortcuts off, default \code{getOption("sideview.shortcuts", TRUE)}, \code{snapToEdge},
+\code{access = TRUE} to start with the Accessible canvas switch on (default
+\code{getOption("sideview.access", FALSE)}), \code{snapThreshold}, \code{minScale}, \code{maxScale}).}
 
 \item{theme}{Canvas theme: \code{"auto"} (default; follows the reader's
 \code{prefers-color-scheme}), \code{"light"}, \code{"dark"}, an \code{\link[=sv_theme]{sv_theme()}} or a
@@ -33,6 +39,24 @@ sideview_widget(
 
 \item{state}{A saved workspace to restore (see \code{\link[=sideview]{sideview()}}): a
 \code{sideview_state} or the path to a saved state file.}
+
+\item{cdisc}{CDISC awareness (see \code{\link[=sideview]{sideview()}}): \code{"auto"} (default), \code{FALSE},
+or a named character vector of domain codes.}
+
+\item{code_style}{Style of the generated code: \code{"dplyr"} (default) or \code{"pharmaverse"}
+(see \code{\link[=sideview]{sideview()}}). A workspace state, with or without a recorded style, sets the style, and one without a style loads as \code{"dplyr"}: \code{code_style} is only the starting style when no \code{state} is applied.}
+
+\item{max_rows}{Most rows of each data-frame table to embed in the widget
+(default 5000). A longer table is cut to its first \code{max_rows} rows, its
+card says "First N of M rows", and one message names the tables cut. The
+widget has no R session behind it, so every row would travel in the HTML.
+Use \code{Inf} to embed everything. Lazy (arrow / duckdb) tables already carry
+only a preview and are not affected.}
+
+\item{view}{Starting view: \code{"canvas"} (default) or \code{"list"}, a text-first list
+of the tables. Default \code{getOption("sideview.view", "canvas")}. A saved
+workspace (\code{options = list(state = )}) that records a view wins over this
+argument; a state without one leaves it as it is.}
 }
 \value{
 An S3 object of class \code{c("sideview", "htmlwidget")}.

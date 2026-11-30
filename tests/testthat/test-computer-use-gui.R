@@ -1,12 +1,13 @@
 # Automated Computer Use & GUI Test Suite for sideview (v0.2.0 Pillar 5)
 # Follows specification from plans/2026-10-21-sideview-v0.2.0-computer-use-rstudio-qa-spec.md
-# Implements multi-tiered GUI verification across 6 core interaction scenarios:
+# Implements multi-tiered GUI verification across 7 core interaction scenarios:
 # 1. Canvas coordinate initialization, card layout, and pan/zoom transform calculation
 # 2. Card dragging simulation (mousedown -> mousemove -> mouseup) and magnetic docking
 # 3. Precision column port clicking / connection with cubic bezier SVG splines
 # 4. Suggested spline interaction (dashMove class and acceptance into active connection)
 # 5. Header sort cycling (none -> asc -> desc) and filter popover click simulation
 # 6. Action Drawer code dispatch (Insert Script, Run in R, Run & Exit, Clear)
+# 7. Eval error on a lazy (arrow / duckdb) table adds the "move collect() above it" hint
 # Diagnostic failure capture helper serializing canvas coordinates, WebSocket logs, and dumps
 
 suppressWarnings(suppressPackageStartupMessages({
@@ -253,6 +254,59 @@ test_that("Computer Use GUI: Scenario 6 - Action Drawer code dispatch (Insert Sc
 })
 
 # ==============================================================================
+# Scenario 7: an R error on a step touching an arrow / duckdb table adds the collect() hint
+# ==============================================================================
+test_that("Computer Use GUI: Scenario 7 - eval error on a lazy table points at collect()", {
+  res <- run_gui_test_scenarios()
+  s7 <- res$scenario7
+
+  expect_true(isTRUE(s7$plain_unchanged))
+  expect_true(isTRUE(s7$idle_lazy_unchanged))
+  expect_true(isTRUE(s7$hint_added))
+  expect_true(isTRUE(s7$success_unchanged))
+  expect_true(isTRUE(s7$lazy_code_collects))
+})
+
+# ==============================================================================
+# Scenario 8: the rule row and the Strict checkbox on a join step
+# ==============================================================================
+test_that("Computer Use GUI: Scenario 8 - the date-rule row and Strict on a join step", {
+  res <- run_gui_test_scenarios()
+  s8 <- res$scenario8
+
+  expect_gt(length(s8), 0)
+  for (nm in names(s8)) {
+    expect_true(isTRUE(s8[[nm]]), info = nm)
+  }
+})
+
+# ==============================================================================
+# Scenario 9: the join check panel shows the rule, the drops and the Strict args
+# ==============================================================================
+test_that("Computer Use GUI: Scenario 9 - the join check panel shows the rule and Strict", {
+  res <- run_gui_test_scenarios()
+  s9 <- res$scenario9
+
+  expect_gt(length(s9), 0)
+  for (nm in names(s9)) {
+    expect_true(isTRUE(s9[[nm]]), info = nm)
+  }
+})
+
+# ==============================================================================
+# Scenario 10: namespaced inputs and the ns-routed message registry
+# ==============================================================================
+test_that("Computer Use GUI: Scenario 10 - inputs are namespaced and messages route by ns", {
+  res <- run_gui_test_scenarios()
+  s10 <- res$scenario10
+
+  expect_gt(length(s10), 0)
+  for (nm in names(s10)) {
+    expect_true(isTRUE(s10[[nm]]), info = nm)
+  }
+})
+
+# ==============================================================================
 # Diagnostic failure capture helper test
 # ==============================================================================
 test_that("Computer Use GUI: Diagnostic failure capture generates serialized artifacts and report on failure", {
@@ -337,5 +391,116 @@ test_that("Computer Use GUI: Programmatic browser test via shinytest2 (Tier 2)",
     card_width <- app$get_js("document.querySelector('#card_000001') ? document.querySelector('#card_000001').offsetWidth : 0")
     expect_true(card_width > 200)
     app$stop()
+  }
+})
+
+# ==============================================================================
+# Scenario 11: cards, state and highlight from R; ready and snapshot (module)
+# ==============================================================================
+test_that("Computer Use GUI: Scenario 11 - a module canvas takes cards, state and highlights from R", {
+  res <- run_gui_test_scenarios()
+  s11 <- res$scenario11
+
+  expect_gt(length(s11), 0)
+  for (nm in c("module_sends_ready", "card_add_remote", "replace_keeps_geometry", "replace_disables_step",
+               "replace_toast", "replace_clears_join_checks", "replace_removes_spline_visually", "remove_card",
+               "hostile_name", "unknown_card_warns", "highlight_columns", "highlight_uses_swatch", "state_set",
+               "module_save_is_browser", "module_codebook_asks_r", "codebook_csv_downloads",
+               "prune_destroys_engine", "remote_lazy_is_full", "widget_lazy_is_preview", "truncated_card_is_preview", "remote_lazy_lost_link_downgrades",
+               "replace_keeps_sort_filter", "replace_drops_view_of_dropped_column", "replace_disables_mutate", "failed_init_keeps_registry",
+               "snapshot_debounced", "snapshot_skips_checks", "snapshot_empty_code",
+               "gadget_no_snapshot")) {
+    expect_true(isTRUE(s11[[nm]]), info = nm)
+  }
+})
+
+# ==============================================================================
+# Scenario 12: CDISC badge, label titles, tag updates, search and inspector
+# ==============================================================================
+test_that("Computer Use GUI: Scenario 12 - CDISC badge, header labels, tag updates and search", {
+  res <- run_gui_test_scenarios()
+  s12 <- res$scenario12
+
+  expect_gt(length(s12), 0)
+  for (nm in names(s12)) {
+    expect_true(isTRUE(s12[[nm]]), info = nm)
+  }
+})
+
+# ==============================================================================
+# Scenario 13: the L label row and view.labels_row
+# ==============================================================================
+test_that("Computer Use GUI: Scenario 13 - label row toggle and saved view", {
+  res <- run_gui_test_scenarios()
+  s13 <- res$scenario13
+
+  expect_gt(length(s13), 0)
+  for (nm in names(s13)) {
+    expect_true(isTRUE(s13[[nm]]), info = nm)
+  }
+})
+
+# ==============================================================================
+# Scenario 14: SUPP-- merge button, merge check, report, Refresh and Auto Map
+# ==============================================================================
+test_that("Computer Use GUI: Scenario 14 - Merge into button, merge check report and Refresh", {
+  res <- run_gui_test_scenarios()
+  s14 <- res$scenario14
+
+  expect_gt(length(s14), 0)
+  for (nm in names(s14)) {
+    expect_true(isTRUE(s14[[nm]]), info = nm)
+  }
+})
+
+# ==============================================================================
+# Scenario 15: code style (dplyr / pharmaverse): init order, state precedence, module message
+# ==============================================================================
+test_that("Computer Use GUI: Scenario 15 - code style init order, state wins, module message", {
+  res <- run_gui_test_scenarios()
+  s15 <- res$scenario15
+
+  expect_gt(length(s15), 0)
+  for (nm in names(s15)) {
+    expect_true(isTRUE(s15[[nm]]), info = nm)
+  }
+})
+
+# ==============================================================================
+# Scenario 16: Code select, combine_supp step line and panel line
+# ==============================================================================
+test_that("Computer Use GUI: Scenario 16 - Code select, combine_supp step and panel lines", {
+  res <- run_gui_test_scenarios()
+  s16 <- res$scenario16
+
+  expect_gt(length(s16), 0)
+  for (nm in names(s16)) {
+    expect_true(isTRUE(s16[[nm]]), info = nm)
+  }
+})
+
+# ==============================================================================
+# Scenario 17: Columns picker, derive_vars_merged() step line and panel line
+# ==============================================================================
+test_that("Computer Use GUI: Scenario 17 - Columns picker, derive_vars_merged() step and panel lines", {
+  res <- run_gui_test_scenarios()
+  s17 <- res$scenario17
+
+  expect_gt(length(s17), 0)
+  for (nm in names(s17)) {
+    expect_true(isTRUE(s17[[nm]]), info = nm)
+  }
+})
+
+# ==============================================================================
+# Scenario 18: Columns picker in the list view (form and Pipeline section)
+# ==============================================================================
+test_that("Computer Use GUI: Scenario 18 - Columns picker in the list view", {
+  res <- run_gui_test_scenarios()
+  s18 <- res$scenario18
+
+  expect_gt(length(s18), 0)
+  for (nm in names(s18)) {
+    expect_true(isTRUE(s18[[nm]]), info = nm)
   }
 })

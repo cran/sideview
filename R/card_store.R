@@ -1,0 +1,197 @@
+# Card store, card payload, shared normalisation and the per-session lazy env.
+# All internal: the gadget, the widget and (later) the Shiny module use them.
+
+# Rows a module sends to the browser; the rest is paged from R.
+sv_preview_rows <- 500L
+
+#' Normalise whatever the user passed into a list of `sideview_card`s
+#'
+#' A single object becomes a one-element list; unnamed elements are called
+#' `Table_<i>`; elements that cannot be normalised are dropped
+#' (`on_drop(name)` is called for each).
+#' @noRd
+sv_normalize_cards <- function(cards, on_drop = NULL) {
+  card_list <- if (is.null(cards)) {
+    list()
+  } else if (inherits(cards, "sideview_card") || is.data.frame(cards) ||
+             inherits(cards, c("gt_tbl", "flextable", "table"))) {
+    list(cards)
+  } else if (is.list(cards)) {
+    cards
+  } else {
+    list(cards)
+  }
+
+  out <- list()
+  for (i in seq_along(card_list)) {
+    item <- card_list[[i]]
+    if (!inherits(item, "sideview_card")) {
+      nm <- names(card_list)[i]
+      if (is.null(nm) || is.na(nm) || !nzchar(nm)) nm <- paste0("Table_", i)
+      item <- tryCatch(sv_normalize(item, name = nm), error = function(e) NULL)
+      if (is.null(item) && is.function(on_drop)) on_drop(nm)
+    }
+    if (!is.null(item)) out[[length(out) + 1L]] <- item
+  }
+  out
+}
+
+#' A mutable store of cards, keyed by name (insertion order kept)
+#'
+#' `add(card)`, `replace(name, card)` (keeps the slot; the card keeps its name), `remove(name)`,
+#' `get(key)` (name, then id; `NULL` if absent), `names()`, `all()`, `has(name)`.
+#' @noRd
+sv_card_store <- function(cards = list()) {
+  by_name <- list()
+  order <- character()
+  self <- new.env(parent = emptyenv())
+
+  self$add <- function(card) {
+    nm <- card$name
+    if (is.null(nm) || !nzchar(nm)) return(invisible(self))
+    if (!nm %in% order) order <<- c(order, nm)
+    by_name[[nm]] <<- card
+    invisible(self)
+  }
+  self$replace <- function(name, card) {
+    if (name %in% order) {
+      by_name[[name]] <<- card
+      invisible(self)
+    } else {
+      self$add(card)
+    }
+  }
+  self$remove <- function(name) {
+    by_name[[name]] <<- NULL
+    order <<- setdiff(order, name)
+    invisible(self)
+  }
+  self$get <- function(key) {
+    if (!is.character(key) || length(key) != 1L || is.na(key)) return(NULL)
+    hit <- by_name[[key]]
+    if (!is.null(hit)) return(hit)
+    for (nm in order) {
+      id <- by_name[[nm]]$id
+      if (!is.null(id) && identical(id, key)) return(by_name[[nm]])
+    }
+    NULL
+  }
+  self$names <- function() order
+  self$all <- function() by_name[order]
+  self$has <- function(name) is.character(name) && length(name) == 1L && name %in% order
+
+  for (card in cards) self$add(card)
+  self
+}
+
+#' A CDISC tag as the browser receives it (internal)
+#'
+#' Drops NULL elements, and keeps `evidence`, `rdomains` and `merge_targets` lists so one line is still a JSON array.
+#' A `NULL` tag stays `NULL`.
+#' @noRd
+sv_cdisc_wire_tag <- function(tag) {
+  if (is.null(tag)) return(NULL)
+  tag <- Filter(Negate(is.null), tag)
+  tag$evidence <- as.list(tag$evidence)
+  tag$rdomains <- as.list(as.character(tag$rdomains))
+  tag$merge_targets <- unname(lapply(tag$merge_targets, as.list))
+  tag
+}
+
+#' A derived card's recipe as the browser receives it (internal)
+#'
+#' `{op, inputs, args}` as JSON-safe lists: `inputs` and a plan's `keys` stay arrays, a plan goes
+#' through JSON so data frames and NA become plain rows and nulls.
+#' @noRd
+sv_derived_wire <- function(d) {
+  args <- d$args
+  if (!is.null(args$plan)) {
+    plan <- args$plan
+    plan$keys <- as.list(plan$keys)
+    args$plan <- jsonlite::fromJSON(
+      as.character(jsonlite::toJSON(plan, auto_unbox = TRUE, null = "null", na = "null",
+                                    digits = NA, dataframe = "rows")),
+      simplifyVector = FALSE)
+  }
+  if (!is.null(args$by)) args$by <- unname(lapply(args$by, as.list))
+  list(op = d$op, inputs = as.list(as.character(d$inputs)), args = args)
+}
+
+#' The card as the browser receives it
+#'
+#' Drops the R `source` (never serialised), adds labels, `lazy`, `codeRef` and the
+#' true row count. With `preview_rows` the data is cut to that many rows and
+#' `remote = TRUE` is added.
+#' @noRd
+sv_card_payload <- function(card, preview_rows = NULL) {
+  if (is.data.frame(card$data)) {
+    labels <- lapply(card$data, function(col) attr(col, "label", exact = TRUE))
+    labels <- Filter(function(l) is.character(l) && length(l) == 1L, labels)
+    if (length(labels)) card$col_labels <- labels
+  }
+  if (!is.null(card$cdisc)) card$cdisc <- sv_cdisc_wire_tag(card$cdisc)
+  if (!is.null(card$col_types) && is.character(card$col_types)) {
+    card$col_types <- as.list(card$col_types)
+  }
+  # The R source object stays in R; the browser only learns that the card is lazy.
+  card$source <- NULL
+  if (!is.null(card$derived)) card$derived <- sv_derived_wire(card$derived)
+  card$lazy <- if (isTRUE(card$is_lazy)) card$lazy_source else NULL
+  card$codeRef <- card$code_ref
+  total <- card$dims[1]
+  if (length(total) == 1L && !is.na(total)) {
+    card$totalRows <- if (total == round(total) && abs(total) < .Machine$integer.max) as.integer(total) else total
+  }
+  if (is.numeric(preview_rows) && length(preview_rows) == 1L && is.data.frame(card$data)) {
+    card$data <- utils::head(card$data, preview_rows)
+    card$remote <- TRUE
+  }
+  card
+}
+
+#' The double columns that 16-digit JSON does not carry exactly
+#'
+#' htmlwidgets writes doubles with 16 significant digits, and Inf, -Inf and NaN as null. A
+#' column is inexact when it has such a value, or a finite value that does not come back from
+#' that JSON as the same double. The test is the wire itself: jsonlite writes the values as
+#' htmlwidgets does and parses them back (yajl's parse is correctly rounded, as `JSON.parse` is;
+#' R's own `as.numeric()` is not). NA alone is exact (null means NA). An integer64 (bit64)
+#' column goes out as plain digits, which the browser reads as a double: it is inexact when some
+#' value has |x| > 2^53 (not checked without bit64). `sideview_widget()` sends the result as
+#' each card's `col_inexact`, on the rows it embeds; the browser's combine_supp check
+#' (sv-pipeline.js) trusts only the other double columns.
+#' @return A character vector of column names.
+#' @noRd
+sv_inexact_cols <- function(df) {
+  if (!is.data.frame(df) || !ncol(df)) return(character(0))
+  bad <- vapply(df, function(x) {
+    if (inherits(x, "integer64")) {
+      if (!requireNamespace("bit64", quietly = TRUE)) return(FALSE)
+      x <- x[!is.na(x)]
+      return(length(x) > 0L && any(abs(x) > bit64::as.integer64("9007199254740992")))
+    }
+    if (!is.double(x)) return(FALSE)
+    x <- as.numeric(unclass(x))
+    if (any(is.nan(x) | is.infinite(x))) return(TRUE)
+    x <- x[!is.na(x)]
+    if (!length(x)) return(FALSE)
+    back <- jsonlite::fromJSON(jsonlite::toJSON(x, digits = 16, use_signif = TRUE, na = "null"))
+    length(back) != length(x) || !is.numeric(back) || any(is.na(back) | back != x)
+  }, logical(1))
+  names(df)[bad]
+}
+
+#' One private lazy (duckdb / arrow) env per Shiny session
+#'
+#' Created on first call and kept in `session$userData`; one `onSessionEnded`
+#' close is registered, once.
+#' @noRd
+sv_session_lazy_env <- function(session) {
+  env <- session$userData$sv_lazy_env
+  if (is.null(env)) {
+    env <- sv_lazy_env()
+    session$userData$sv_lazy_env <- env
+    session$onSessionEnded(function() sv_lazy_close(env))
+  }
+  env
+}

@@ -7,15 +7,13 @@
 sideview(
   ...,
   title = "Sideview Canvas",
-  viewer = if (requireNamespace("rstudioapi", quietly = TRUE) &&
-    rstudioapi::isAvailable()) {
-     shiny::dialogViewer("Sideview Canvas", width =
-    1400, height = 900)
- } else {
-     shiny::paneViewer(minHeight = 500)
- },
+  viewer = sv_default_viewer(),
   theme = "auto",
   state = NULL,
+  cdisc = "auto",
+  code_style = c("dplyr", "pharmaverse"),
+  view = getOption("sideview.view", "canvas"),
+  access = getOption("sideview.access", FALSE),
   env = parent.frame(),
   run = interactive()
 )
@@ -29,7 +27,9 @@ sideview(
 \item{viewer}{Shiny viewer gadget display mode (e.g. \code{shiny::paneViewer()},
 \code{shiny::dialogViewer()}, \code{shiny::browserViewer()}), or a character shorthand
 (\code{"browser"}, \code{"dialog"}, or \code{"pane"}). Default is \code{shiny::dialogViewer()}
-(width 1400, height 900) when RStudio is available, otherwise \code{shiny::paneViewer()}.}
+(width 1400, height 900) in RStudio, \code{shiny::browserViewer()} in Positron
+(it has no dialog viewer; \code{"dialog"} there also opens the browser, with one
+message) and \code{shiny::paneViewer()} elsewhere.}
 
 \item{theme}{Canvas theme: \code{"auto"} (default; follows the RStudio editor
 theme), \code{"light"}, \code{"dark"}, an \code{\link[=sv_theme]{sv_theme()}} or a \code{bslib::bs_theme()}.}
@@ -39,6 +39,24 @@ theme), \code{"light"}, \code{"dark"}, an \code{\link[=sv_theme]{sv_theme()}} or
 \strong{Save} button or \code{\link[=sv_save_state]{sv_save_state()}}. Card positions and sizes, zoom and
 pan, sorts, filters, joins and the pipeline come back; cards are matched
 to tables by name.}
+
+\item{cdisc}{CDISC awareness: \code{"auto"} (default) tags tables that look like
+SDTM, SEND or ADaM datasets; \code{FALSE} turns it off; a named character vector
+such as \code{c(my_ae = "AE")} sets a table's domain by name (other tables are
+still detected).}
+
+\item{code_style}{Style of the generated code: \code{"dplyr"} (default) or \code{"pharmaverse"},
+which writes \code{metatools::combine_supp()} for a SUPP-- merge. A workspace state, with or without a recorded style, sets the style, and one without a style loads as \code{"dplyr"}: \code{code_style} is only the starting style when no \code{state} is applied.}
+
+\item{view}{Starting view: \code{"canvas"} (default, the pan/zoom canvas) or \code{"list"}
+(a text-first list of the tables, for keyboard and screen-reader use). The
+default is \code{getOption("sideview.view", "canvas")}. A saved workspace
+(\code{state}) that records a view wins over this argument; a state without
+one leaves it as it is.}
+
+\item{access}{\code{TRUE} starts with the Accessible canvas switch on. The default is
+\code{getOption("sideview.access", FALSE)}; the switch in the \verb{?} list is remembered in
+the browser and wins.}
 
 \item{env}{Environment where \strong{Run in R} evaluates the generated code and
 stores its result (as \code{sv_result} unless you name it). Defaults to the
@@ -59,12 +77,65 @@ Launches an interactive Shiny gadget containing an infinite 2D canvas with
 mouse-wheel zoom, pan, draggable table cards, interactive column mapping,
 discrepancy recoding, and LLM-assisted tidyverse code generation.
 }
+\section{Big tables (arrow and duckdb)}{
+
+Arrow tables, datasets and queries and duckdb tables (\code{dplyr::tbl()}) go on
+the canvas as cards that show a 50-row preview. When the duckdb, dbplyr and
+DBI packages are installed, sorting, filtering, scrolling, the join check,
+the column inspector and the codebook use the whole table: duckdb runs them
+and only summaries and row windows come back into R. The table is never
+collected. Without duckdb, or when the link to a table is lost, the card
+says "First 50 of N rows" and the checks use the preview.
+
+Generated code stays lazy and ends in one \code{collect()}. Known differences
+from an in-memory card:
+\itemize{
+\item "Contains" on a number matches its text. The grid filter drops a
+trailing \code{.0}, but in generated code duckdb writes a double as
+\code{"130.0"} where R writes \code{"130"}, and float noise or scientific
+notation can differ. The generated filter is a literal match,
+\code{stringr::str_detect(col, "<escaped literal>")}.
+\item POSIXct values at exactly midnight, and \code{-0}, can print differently.
+\item Join keys of different types compare as text, and double keys
+compare exactly.
+\item Arrow time-zone offsets are computed for 1900 to 2100; local times
+outside that range may be off. duckdb \code{TIMESTAMPTZ} columns show in UTC.
+\item Joining arrow with duckdb copies the arrow side into a duckdb
+temporary table (\code{arrow::to_duckdb()} then \code{dplyr::compute()}), which
+costs memory; a data frame joined into duckdb is copied as
+\verb{sideview_<table>}.
+\item duckdb 1.4.3 can crash when it scans an arrow factor column that
+contains \code{NA}. sideview decodes such columns itself, but generated code
+that calls \code{arrow::to_duckdb()} on one may hit it: convert the factor to
+character first.
+}
+If \strong{Run in R} fails on a lazy pipeline, the message suggests moving
+\code{collect()} above the step that needs R.
+}
+
+\section{Known differences}{
+
+Date rules on joins (the calendar button on a join step) give the same rows
+in R, in the saved widget and on duckdb/arrow cards, with these exceptions:
+\itemize{
+\item The saved widget drops fractions of a second from date-times, so a
+boundary that falls inside a second can differ from R.
+\item The generated duckdb code for a date-time window uses the session
+time zone when the ICU extension is loaded. With a non-UTC \code{TimeZone}
+setting, a boundary can move.
+\item Running the code in R on a mixed arrow/data-frame and duckdb chain
+may leave temporary \verb{dbplyr_*} tables on your connection until it closes.
+\item sideview writes \code{na_matches = "never"} on every rule join (dplyr's
+default would match \code{NA} to \code{NA}).
+}
+}
+
 \section{Keyboard and navigation}{
 
 Single-key shortcuts work when the canvas has the keyboard and you are not
 typing: \code{F} fit all cards, \code{0} reset zoom, \code{+}/\code{-} zoom, \code{M} show or hide
 the minimap, \code{D} the drawer, \code{T} light/dark, \code{/} the AI prompt and \verb{?} the
-full list. \code{Ctrl+K} finds a card or column, \code{Ctrl+Z}/\code{Ctrl+Y} undo and
+full list (the list also has a switch that turns the single keys off). \code{Ctrl+K} finds a card or column, \code{Ctrl+Z}/\code{Ctrl+Y} undo and
 redo a pipeline step, and \code{Esc} cancels a connection or closes a popover.
 Double-click a card title, a minimap rectangle or a search result to zoom
 to that card.
@@ -73,6 +144,18 @@ to that card.
 \section{Options}{
 
 \describe{
+\item{\code{sideview.access}}{\code{TRUE} starts with the Accessible canvas switch on
+(default \code{FALSE}). It is the default only: the switch in the \verb{?} list is remembered
+in the browser and wins.}
+\item{\code{sideview.shortcuts}}{\code{FALSE} starts the canvas with the single-key
+shortcuts off (default \code{TRUE}). It is the default only: the "Keyboard
+shortcuts" switch in the \verb{?} list is remembered in the browser and wins.
+\code{Ctrl+K} and \code{Ctrl+Enter} always work. \code{\link[=sideview_widget]{sideview_widget()}} reads it too.}
+\item{\code{sideview.view}}{\code{"list"} starts the text-first list view in \code{\link[=sideview]{sideview()}},
+\code{\link[=sideview_ui]{sideview_ui()}}, \code{\link[=sideviewUI]{sideviewUI()}}, \code{\link[=sideview_widget]{sideview_widget()}} and \code{\link[=save_sideview]{save_sideview()}}
+(default \code{"canvas"}). The \code{view} argument wins, and so does
+\code{options = list(view = )} in \code{\link[=sideview_widget]{sideview_widget()}}. A restored workspace
+state that records a view (\code{view.mode}) wins over both.}
 \item{\code{sideview.session_grace}}{Seconds the gadget waits after its last
 browser session closes before stopping (default \code{5}), so reloading the
 page does not end the app.}

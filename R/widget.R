@@ -44,13 +44,29 @@ sideview_widget_dependencies <- function() {
 #' @param width Optional widget width (e.g. \code{"100\%"}).
 #' @param height Optional widget height (e.g. \code{"600px"}).
 #' @param elementId Optional HTML element identifier.
-#' @param options Named list of canvas options (e.g. \code{snapToEdge},
-#'   \code{snapThreshold}, \code{minScale}, \code{maxScale}).
+#' @param options Named list of canvas options (e.g. \code{shortcuts = FALSE} to start with
+#'   the single-key shortcuts off, default \code{getOption("sideview.shortcuts", TRUE)}, \code{snapToEdge},
+#'   \code{access = TRUE} to start with the Accessible canvas switch on (default
+#'   \code{getOption("sideview.access", FALSE)}), \code{snapThreshold}, \code{minScale}, \code{maxScale}).
 #' @param theme Canvas theme: `"auto"` (default; follows the reader's
 #'   `prefers-color-scheme`), `"light"`, `"dark"`, an [sv_theme()] or a
 #'   `bslib::bs_theme()`.
 #' @param state A saved workspace to restore (see [sideview()]): a
 #'   `sideview_state` or the path to a saved state file.
+#' @param cdisc CDISC awareness (see [sideview()]): `"auto"` (default), `FALSE`,
+#'   or a named character vector of domain codes.
+#' @param code_style Style of the generated code: `"dplyr"` (default) or `"pharmaverse"`
+#'   (see [sideview()]). A workspace state, with or without a recorded style, sets the style, and one without a style loads as `"dplyr"`: `code_style` is only the starting style when no `state` is applied.
+#' @param max_rows Most rows of each data-frame table to embed in the widget
+#'   (default 5000). A longer table is cut to its first `max_rows` rows, its
+#'   card says "First N of M rows", and one message names the tables cut. The
+#'   widget has no R session behind it, so every row would travel in the HTML.
+#'   Use `Inf` to embed everything. Lazy (arrow / duckdb) tables already carry
+#'   only a preview and are not affected.
+#' @param view Starting view: `"canvas"` (default) or `"list"`, a text-first list
+#'   of the tables. Default `getOption("sideview.view", "canvas")`. A saved
+#'   workspace (`options = list(state = )`) that records a view wins over this
+#'   argument; a state without one leaves it as it is.
 #'
 #' @return An S3 object of class \code{c("sideview", "htmlwidget")}.
 #' @export
@@ -64,14 +80,21 @@ sideview_widget <- function(...,
                             elementId = NULL,
                             options = list(),
                             theme = "auto",
-                            state = NULL) {
+                            state = NULL,
+                            cdisc = "auto",
+                            code_style = c("dplyr", "pharmaverse"),
+                            max_rows = 5000,
+                            view = getOption("sideview.view", "canvas")) {
+  view <- sv_check_view(view)
+  max_rows <- sv_check_max_rows(max_rows)
+  cdisc <- sv_cdisc_check_arg(cdisc)
+  code_style <- match.arg(code_style)
   state <- sv_as_state(state)
   dots_exprs <- as.list(substitute(list(...))[-1])
   dots_vals <- list(...)
   
   # Flatten if a single list was passed
-  if (length(dots_vals) == 1 && is.list(dots_vals[[1]]) &&
-      !is.data.frame(dots_vals[[1]]) && !inherits(dots_vals[[1]], "sideview_card")) {
+  if (length(dots_vals) == 1 && sv_is_table_list(dots_vals[[1]])) {
     dots_vals <- dots_vals[[1]]
     if (!is.null(names(dots_vals))) {
       dots_exprs <- as.list(names(dots_vals))
@@ -100,7 +123,7 @@ sideview_widget <- function(...,
     card <- if (inherits(val, "sideview_card")) {
       val
     } else {
-      sv_normalize(val, name = nm)
+      sv_normalize_arg(val, nm, sv_expr_string(if (i <= length(dots_exprs)) dots_exprs[[i]]))
     }
     
     if (!is.null(card)) {
@@ -108,21 +131,35 @@ sideview_widget <- function(...,
         card$html_content <- as.character(htmltools::as.tags(card$widget))
         card$widget <- NULL
       }
-      if (is.data.frame(card$data)) {
-        labels <- lapply(card$data, function(col) attr(col, "label", exact = TRUE))
-        labels <- Filter(function(l) is.character(l) && length(l) == 1L, labels)
-        if (length(labels)) card$col_labels <- labels
-      }
-      if (!is.null(card$col_types) && is.character(card$col_types)) {
-        card$col_types <- as.list(card$col_types)
-      }
       card_list[[length(card_list) + 1]] <- card
     }
   }
+  card_list <- sv_cdisc_finalize(card_list, cdisc)
+  card_list <- lapply(card_list, function(card) {
+    card <- sv_card_payload(card)
+    card <- sv_cap_card_rows(card, max_rows)
+    # the double columns the browser cannot read back exactly, on the rows the widget sends
+    # (always a JSON array); only the widget checks combine_supp in the browser
+    if (is.data.frame(card$data)) card$col_inexact <- as.list(sv_inexact_cols(card$data))
+    card
+  })
+  sv_announce_row_cap(card_list, max_rows)
   
   # Forward options using x payload
   theme <- sv_resolve_theme(theme)
   if (is.null(options$theme)) options$theme <- theme$mode
+  if (is.null(options$view)) {
+    options$view <- view
+  } else {
+    options$view <- sv_check_view(options$view)
+  }
+  options$access <- if (is.null(options$access)) {
+    sv_check_access(getOption("sideview.access", FALSE))
+  } else {
+    sv_check_access(options$access)
+  }
+  options$codeStyle <- code_style
+  if (is.null(options$shortcuts)) options$shortcuts <- getOption("sideview.shortcuts", TRUE)
   if (length(theme$vars)) {
     options$themeVars <- stats::setNames(theme$vars, paste0("--sv-", names(theme$vars)))
   }
@@ -155,6 +192,42 @@ sideview_widget <- function(...,
   )
 }
 
+#' Validate `max_rows`: one number >= 1, or `Inf`
+#' @noRd
+sv_check_max_rows <- function(max_rows) {
+  if (!is.numeric(max_rows) || length(max_rows) != 1L || is.na(max_rows) || max_rows < 1) {
+    stop("`max_rows` must be a single number of at least 1 (or Inf).", call. = FALSE)
+  }
+  max_rows
+}
+
+#' Cut a data-frame card to its first `max_rows` rows
+#'
+#' Sets `truncated` (the browser then says "First N of M rows") and keeps
+#' `totalRows`. Lazy cards, already a preview, and non-data-frame cards are left alone.
+#' @noRd
+sv_cap_card_rows <- function(card, max_rows) {
+  if (!is.data.frame(card$data) || isTRUE(card$is_lazy) || !is.finite(max_rows)) return(card)
+  if (nrow(card$data) <= max_rows) return(card)
+  card$data <- utils::head(card$data, max_rows)
+  card$truncated <- TRUE
+  card
+}
+
+#' One message naming the tables a widget cut (not while knitting)
+#' @noRd
+sv_announce_row_cap <- function(cards, max_rows) {
+  cut <- Filter(function(c) isTRUE(c$truncated), cards)
+  if (!length(cut) || isTRUE(getOption("knitr.in.progress"))) return(invisible(NULL))
+  desc <- vapply(cut, function(c) {
+    sprintf("%s (%s rows)", c$name %||% "table", format(c$totalRows, big.mark = ",", scientific = FALSE))
+  }, character(1))
+  message("sideview: showing the first ", format(max_rows, big.mark = ","), " rows of ",
+          paste(desc, collapse = ", "),
+          ". Raise `max_rows` (or use Inf) to embed more.")
+  invisible(NULL)
+}
+
 #' Save Sideview Widget to a Standalone HTML File
 #'
 #' Exports a `sideview` htmlwidget or table objects to a self-contained HTML file
@@ -167,6 +240,16 @@ sideview_widget <- function(...,
 #'   all CSS and JavaScript dependencies inlined. Defaults to \code{TRUE}.
 #' @param title HTML title for the output page. Default \code{"Sideview"}.
 #' @param background Background color for the document body. Default \code{"white"}.
+#' @param max_rows Row cap used when `widget` is table data rather than a
+#'   widget (see [sideview_widget()]; default 5000). A widget you built yourself
+#'   keeps the cap it was built with.
+#' @param cdisc CDISC awareness when `widget` is table data (see
+#'   [sideview_widget()]). A widget you built yourself keeps its own setting.
+#' @param code_style `NULL` (default) keeps the widget's own style (`"dplyr"` for table data); `"dplyr"`
+#'   or `"pharmaverse"` sets it (see [sideview_widget()]). A workspace the widget carries
+#'   that records a style still wins in the browser.
+#' @param view Starting view when `widget` is table data (see [sideview_widget()]).
+#'   A widget you built yourself keeps its own.
 #' @param ... Additional arguments passed to \code{htmlwidgets::saveWidget()}.
 #'
 #' @return The normalized path to the saved file (invisibly).
@@ -182,9 +265,18 @@ save_sideview <- function(widget,
                           selfcontained = TRUE,
                           title = "Sideview",
                           background = "white",
+                          max_rows = 5000,
+                          cdisc = "auto",
+                          view = getOption("sideview.view", "canvas"),
+                          code_style = NULL,
                           ...) {
+  view <- sv_check_view(view)
+  if (!is.null(code_style)) code_style <- match.arg(code_style, c("dplyr", "pharmaverse"))
   if (!inherits(widget, "htmlwidget")) {
-    widget <- sideview_widget(widget)
+    widget <- sideview_widget(widget, max_rows = max_rows, cdisc = cdisc, view = view,
+                              code_style = code_style %||% "dplyr")
+  } else if (!is.null(code_style)) {
+    widget$x$options$codeStyle <- code_style
   }
   
   if (!grepl("\\.html?$", file, ignore.case = TRUE)) {

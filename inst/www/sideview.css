@@ -46,6 +46,12 @@
   --sv-hover-overlay: rgba(15, 23, 42, 0.06);
   --sv-badge-type-bg: #dbeafe;
   --sv-badge-type-text: #1e40af;
+  --sv-cdisc-sdtm: #e0e7ff;
+  --sv-cdisc-sdtm-text: #3730a3;
+  --sv-cdisc-send: #ccfbf1;
+  --sv-cdisc-send-text: #115e59;
+  --sv-cdisc-adam: #fce7f3;
+  --sv-cdisc-adam-text: #9d174d;
   --sv-spark: #93c5fd;
   --sv-cat-bg: #f1f5f9;
   --sv-cat-border: #e2e8f0;
@@ -139,6 +145,12 @@
   --sv-hover-overlay: rgba(255, 255, 255, 0.08);
   --sv-badge-type-bg: rgba(96, 165, 250, 0.18);
   --sv-badge-type-text: #bfdbfe;
+  --sv-cdisc-sdtm: rgba(129, 140, 248, 0.2);
+  --sv-cdisc-sdtm-text: #c7d2fe;
+  --sv-cdisc-send: rgba(45, 212, 191, 0.18);
+  --sv-cdisc-send-text: #99f6e4;
+  --sv-cdisc-adam: rgba(244, 114, 182, 0.18);
+  --sv-cdisc-adam-text: #fbcfe8;
   --sv-spark: #3b82f6;
   --sv-cat-bg: #0f172a;
   --sv-cat-border: #334155;
@@ -216,6 +228,12 @@
     --sv-hover-overlay: rgba(255, 255, 255, 0.08);
     --sv-badge-type-bg: rgba(96, 165, 250, 0.18);
     --sv-badge-type-text: #bfdbfe;
+    --sv-cdisc-sdtm: rgba(129, 140, 248, 0.2);
+    --sv-cdisc-sdtm-text: #c7d2fe;
+    --sv-cdisc-send: rgba(45, 212, 191, 0.18);
+    --sv-cdisc-send-text: #99f6e4;
+    --sv-cdisc-adam: rgba(244, 114, 182, 0.18);
+    --sv-cdisc-adam-text: #fbcfe8;
     --sv-spark: #3b82f6;
     --sv-cat-bg: #0f172a;
     --sv-cat-border: #334155;
@@ -254,6 +272,267 @@
     --sv-shadow-popover: 0 20px 25px -5px rgba(0, 0, 0, 0.6), 0 8px 10px -6px rgba(0, 0, 0, 0.45);
     --sv-scrim: rgba(0, 0, 0, 0.5);
     color-scheme: dark;
+  }
+}
+
+/* Accessible canvas (sv-access): a high-contrast token set, text >= 7:1 and splines, borders,
+   ports and the focus ring >= 4.5:1 (test-theme.R). Every token is !important so it beats the
+   inline --sv-* overrides from theme = ; the light/dark mode still follows the theme class.
+   The dark block and the auto block inside the media query are kept equal. */
+.sideview-container.sv-access {
+  --sv-canvas-bg: #ffffff !important;
+  --sv-canvas-grid-dot: #94a3b8 !important;
+  --sv-surface: #ffffff !important;
+  --sv-card-bg: #ffffff !important;
+  --sv-surface-glass: #ffffff !important;
+  --sv-surface-secondary: #f1f5f9 !important;
+  --sv-surface-tertiary: #e2e8f0 !important;
+  --sv-th-bg: #f1f5f9 !important;
+  --sv-row-hover: #e2e8f0 !important;
+  --sv-border: #475569 !important;
+  --sv-border-light: #526075 !important;
+  --sv-border-focus: #1d4ed8 !important;
+  --sv-focus-ring: #1d4ed8 !important;
+  --sv-text: #0b1220 !important;
+  --sv-text-muted: #334155 !important;
+  --sv-text-inverse: #ffffff !important;
+  --sv-primary: #1e40af !important;
+  --sv-primary-hover: #1e3a8a !important;
+  --sv-primary-text: #1e40af !important;
+  --sv-primary-subtle: #eff6ff !important;
+  --sv-primary-ring: rgba(30, 64, 175, 0.4) !important;
+  --sv-primary-tint: rgba(30, 64, 175, 0.12) !important;
+  --sv-accent: #5b21b6 !important;
+  --sv-success: #047857 !important;
+  --sv-warning: #b45309 !important;
+  --sv-danger: #b91c1c !important;
+  --sv-danger-text: #991b1b !important;
+  --sv-danger-subtle: rgba(185, 28, 28, 0.08) !important;
+  --sv-danger-border: #b91c1c !important;
+  --sv-warning-text: #78350f !important;
+  --sv-warning-subtle: rgba(180, 83, 9, 0.1) !important;
+  --sv-success-text: #065f46 !important;
+  --sv-success-btn-bg: #065f46 !important;
+  --sv-success-btn-hover: #064e3b !important;
+  --sv-success-btn-text: #ffffff !important;
+  --sv-hover-overlay: rgba(11, 18, 32, 0.08) !important;
+  --sv-badge-type-bg: #dbeafe !important;
+  --sv-badge-type-text: #1e3a8a !important;
+  --sv-cdisc-sdtm: #e0e7ff !important;
+  --sv-cdisc-sdtm-text: #312e81 !important;
+  --sv-cdisc-send: #ccfbf1 !important;
+  --sv-cdisc-send-text: #134e4a !important;
+  --sv-cdisc-adam: #fce7f3 !important;
+  --sv-cdisc-adam-text: #831843 !important;
+  --sv-spark: #1d4ed8 !important;
+  --sv-cat-bg: #f1f5f9 !important;
+  --sv-cat-border: #475569 !important;
+  --sv-cat-bar: #94a3b8 !important;
+  --sv-cat-text: #0b1220 !important;
+  --sv-na-bg: #fef3c7 !important;
+  --sv-na-text: #78350f !important;
+  --sv-na-border: #b45309 !important;
+  --sv-na-high-bg: #fee2e2 !important;
+  --sv-na-high-text: #7f1d1d !important;
+  --sv-na-high-border: #b91c1c !important;
+  --sv-port: #475569 !important;
+  --sv-port-ring: rgba(30, 64, 175, 0.45) !important;
+  --sv-hl-blue: rgba(59, 130, 246, 0.25) !important;
+  --sv-hl-green: rgba(16, 185, 129, 0.25) !important;
+  --sv-hl-amber: rgba(245, 158, 11, 0.25) !important;
+  --sv-hl-rose: rgba(239, 68, 68, 0.25) !important;
+  --sv-hl-purple: rgba(139, 92, 246, 0.25) !important;
+  --sv-col-selected: rgba(30, 64, 175, 0.12) !important;
+  --sv-disc-exact: rgba(16, 185, 129, 0.18) !important;
+  --sv-disc-fuzzy: rgba(245, 158, 11, 0.18) !important;
+  --sv-disc-diff: rgba(239, 68, 68, 0.18) !important;
+  --sv-swatch-blue: #1d4ed8 !important;
+  --sv-swatch-green: #047857 !important;
+  --sv-swatch-amber: #b45309 !important;
+  --sv-swatch-rose: #b91c1c !important;
+  --sv-swatch-purple: #6d28d9 !important;
+  --sv-code-bg: #0b1220 !important;
+  --sv-code-text: #ffffff !important;
+  --sv-tooltip-bg: #0b1220 !important;
+  --sv-tooltip-text: #ffffff !important;
+  --sv-connector-color: #1d4ed8 !important;
+  --sv-connector-hover: #b91c1c !important;
+  --sv-connector-hover-glow: rgba(185, 28, 28, 0.45) !important;
+  --sv-suggested: #1d4ed8 !important;
+  --sv-suggested-hover: #1e3a8a !important;
+  --sv-suggested-glow: rgba(29, 78, 216, 0.5) !important;
+  --sv-scrim: rgba(11, 18, 32, 0.55) !important;
+}
+
+.sideview-container.sv-access.sv-theme-dark {
+  --sv-canvas-bg: #000000 !important;
+  --sv-canvas-grid-dot: #475569 !important;
+  --sv-surface: #0b1220 !important;
+  --sv-card-bg: #0b1220 !important;
+  --sv-surface-glass: #0b1220 !important;
+  --sv-surface-secondary: #172033 !important;
+  --sv-surface-tertiary: #1e293b !important;
+  --sv-th-bg: #172033 !important;
+  --sv-row-hover: #1e293b !important;
+  --sv-border: #94a3b8 !important;
+  --sv-border-light: #8796ab !important;
+  --sv-border-focus: #93c5fd !important;
+  --sv-focus-ring: #fde047 !important;
+  --sv-text: #ffffff !important;
+  --sv-text-muted: #cbd5e1 !important;
+  --sv-text-inverse: #000000 !important;
+  --sv-primary: #93c5fd !important;
+  --sv-primary-hover: #bfdbfe !important;
+  --sv-primary-text: #bfdbfe !important;
+  --sv-primary-subtle: rgba(147, 197, 253, 0.14) !important;
+  --sv-primary-ring: rgba(147, 197, 253, 0.45) !important;
+  --sv-primary-tint: rgba(147, 197, 253, 0.2) !important;
+  --sv-accent: #c4b5fd !important;
+  --sv-success: #34d399 !important;
+  --sv-warning: #fbbf24 !important;
+  --sv-danger: #f87171 !important;
+  --sv-danger-text: #fca5a5 !important;
+  --sv-danger-subtle: rgba(248, 113, 113, 0.14) !important;
+  --sv-danger-border: #f87171 !important;
+  --sv-warning-text: #fcd34d !important;
+  --sv-warning-subtle: rgba(251, 191, 36, 0.14) !important;
+  --sv-success-text: #6ee7b7 !important;
+  --sv-success-btn-bg: #6ee7b7 !important;
+  --sv-success-btn-hover: #a7f3d0 !important;
+  --sv-success-btn-text: #000000 !important;
+  --sv-hover-overlay: rgba(255, 255, 255, 0.12) !important;
+  --sv-badge-type-bg: #172554 !important;
+  --sv-badge-type-text: #dbeafe !important;
+  --sv-cdisc-sdtm: #1e1b4b !important;
+  --sv-cdisc-sdtm-text: #e0e7ff !important;
+  --sv-cdisc-send: #042f2e !important;
+  --sv-cdisc-send-text: #ccfbf1 !important;
+  --sv-cdisc-adam: #500724 !important;
+  --sv-cdisc-adam-text: #fce7f3 !important;
+  --sv-spark: #60a5fa !important;
+  --sv-cat-bg: #000000 !important;
+  --sv-cat-border: #94a3b8 !important;
+  --sv-cat-bar: #475569 !important;
+  --sv-cat-text: #ffffff !important;
+  --sv-na-bg: #451a03 !important;
+  --sv-na-text: #fde68a !important;
+  --sv-na-border: #f59e0b !important;
+  --sv-na-high-bg: #450a0a !important;
+  --sv-na-high-text: #fecaca !important;
+  --sv-na-high-border: #f87171 !important;
+  --sv-port: #94a3b8 !important;
+  --sv-port-ring: rgba(147, 197, 253, 0.5) !important;
+  --sv-hl-blue: rgba(59, 130, 246, 0.35) !important;
+  --sv-hl-green: rgba(16, 185, 129, 0.32) !important;
+  --sv-hl-amber: rgba(245, 158, 11, 0.32) !important;
+  --sv-hl-rose: rgba(239, 68, 68, 0.35) !important;
+  --sv-hl-purple: rgba(139, 92, 246, 0.36) !important;
+  --sv-col-selected: rgba(147, 197, 253, 0.16) !important;
+  --sv-disc-exact: rgba(16, 185, 129, 0.22) !important;
+  --sv-disc-fuzzy: rgba(245, 158, 11, 0.22) !important;
+  --sv-disc-diff: rgba(239, 68, 68, 0.25) !important;
+  --sv-swatch-blue: #60a5fa !important;
+  --sv-swatch-green: #34d399 !important;
+  --sv-swatch-amber: #fbbf24 !important;
+  --sv-swatch-rose: #f87171 !important;
+  --sv-swatch-purple: #a78bfa !important;
+  --sv-code-bg: #000000 !important;
+  --sv-code-text: #ffffff !important;
+  --sv-tooltip-bg: #ffffff !important;
+  --sv-tooltip-text: #000000 !important;
+  --sv-connector-color: #93c5fd !important;
+  --sv-connector-hover: #fca5a5 !important;
+  --sv-connector-hover-glow: rgba(252, 165, 165, 0.5) !important;
+  --sv-suggested: #93c5fd !important;
+  --sv-suggested-hover: #bfdbfe !important;
+  --sv-suggested-glow: rgba(147, 197, 253, 0.55) !important;
+  --sv-scrim: rgba(0, 0, 0, 0.7) !important;
+}
+
+@media (prefers-color-scheme: dark) {
+  .sideview-container.sv-access.sv-theme-auto {
+    --sv-canvas-bg: #000000 !important;
+    --sv-canvas-grid-dot: #475569 !important;
+    --sv-surface: #0b1220 !important;
+    --sv-card-bg: #0b1220 !important;
+    --sv-surface-glass: #0b1220 !important;
+    --sv-surface-secondary: #172033 !important;
+    --sv-surface-tertiary: #1e293b !important;
+    --sv-th-bg: #172033 !important;
+    --sv-row-hover: #1e293b !important;
+    --sv-border: #94a3b8 !important;
+    --sv-border-light: #8796ab !important;
+    --sv-border-focus: #93c5fd !important;
+    --sv-focus-ring: #fde047 !important;
+    --sv-text: #ffffff !important;
+    --sv-text-muted: #cbd5e1 !important;
+    --sv-text-inverse: #000000 !important;
+    --sv-primary: #93c5fd !important;
+    --sv-primary-hover: #bfdbfe !important;
+    --sv-primary-text: #bfdbfe !important;
+    --sv-primary-subtle: rgba(147, 197, 253, 0.14) !important;
+    --sv-primary-ring: rgba(147, 197, 253, 0.45) !important;
+    --sv-primary-tint: rgba(147, 197, 253, 0.2) !important;
+    --sv-accent: #c4b5fd !important;
+    --sv-success: #34d399 !important;
+    --sv-warning: #fbbf24 !important;
+    --sv-danger: #f87171 !important;
+    --sv-danger-text: #fca5a5 !important;
+    --sv-danger-subtle: rgba(248, 113, 113, 0.14) !important;
+    --sv-danger-border: #f87171 !important;
+    --sv-warning-text: #fcd34d !important;
+    --sv-warning-subtle: rgba(251, 191, 36, 0.14) !important;
+    --sv-success-text: #6ee7b7 !important;
+    --sv-success-btn-bg: #6ee7b7 !important;
+    --sv-success-btn-hover: #a7f3d0 !important;
+    --sv-success-btn-text: #000000 !important;
+    --sv-hover-overlay: rgba(255, 255, 255, 0.12) !important;
+    --sv-badge-type-bg: #172554 !important;
+    --sv-badge-type-text: #dbeafe !important;
+    --sv-cdisc-sdtm: #1e1b4b !important;
+    --sv-cdisc-sdtm-text: #e0e7ff !important;
+    --sv-cdisc-send: #042f2e !important;
+    --sv-cdisc-send-text: #ccfbf1 !important;
+    --sv-cdisc-adam: #500724 !important;
+    --sv-cdisc-adam-text: #fce7f3 !important;
+    --sv-spark: #60a5fa !important;
+    --sv-cat-bg: #000000 !important;
+    --sv-cat-border: #94a3b8 !important;
+    --sv-cat-bar: #475569 !important;
+    --sv-cat-text: #ffffff !important;
+    --sv-na-bg: #451a03 !important;
+    --sv-na-text: #fde68a !important;
+    --sv-na-border: #f59e0b !important;
+    --sv-na-high-bg: #450a0a !important;
+    --sv-na-high-text: #fecaca !important;
+    --sv-na-high-border: #f87171 !important;
+    --sv-port: #94a3b8 !important;
+    --sv-port-ring: rgba(147, 197, 253, 0.5) !important;
+    --sv-hl-blue: rgba(59, 130, 246, 0.35) !important;
+    --sv-hl-green: rgba(16, 185, 129, 0.32) !important;
+    --sv-hl-amber: rgba(245, 158, 11, 0.32) !important;
+    --sv-hl-rose: rgba(239, 68, 68, 0.35) !important;
+    --sv-hl-purple: rgba(139, 92, 246, 0.36) !important;
+    --sv-col-selected: rgba(147, 197, 253, 0.16) !important;
+    --sv-disc-exact: rgba(16, 185, 129, 0.22) !important;
+    --sv-disc-fuzzy: rgba(245, 158, 11, 0.22) !important;
+    --sv-disc-diff: rgba(239, 68, 68, 0.25) !important;
+    --sv-swatch-blue: #60a5fa !important;
+    --sv-swatch-green: #34d399 !important;
+    --sv-swatch-amber: #fbbf24 !important;
+    --sv-swatch-rose: #f87171 !important;
+    --sv-swatch-purple: #a78bfa !important;
+    --sv-code-bg: #000000 !important;
+    --sv-code-text: #ffffff !important;
+    --sv-tooltip-bg: #ffffff !important;
+    --sv-tooltip-text: #000000 !important;
+    --sv-connector-color: #93c5fd !important;
+    --sv-connector-hover: #fca5a5 !important;
+    --sv-connector-hover-glow: rgba(252, 165, 165, 0.5) !important;
+    --sv-suggested: #93c5fd !important;
+    --sv-suggested-hover: #bfdbfe !important;
+    --sv-suggested-glow: rgba(147, 197, 253, 0.55) !important;
+    --sv-scrim: rgba(0, 0, 0, 0.7) !important;
   }
 }
 
@@ -409,6 +688,21 @@ html.sv-standalone body {
 .sideview-btn:hover {
   background: var(--sv-surface-secondary);
   border-color: var(--sv-border);
+}
+
+.sideview-container .sideview-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* off-screen in effect, but still selectable, for the Copy fallback */
+.sideview-container .sideview-copy-buffer {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
 }
 
 .sideview-btn.active {
@@ -644,6 +938,27 @@ html.sv-standalone body {
   white-space: nowrap;
   user-select: none;
   min-width: 90px;
+}
+
+/* Variable-label row (L): sits under the column names and stays sticky with them */
+.sideview-container .sideview-table thead .sv-label-row td {
+  position: sticky;
+  top: var(--sv-th-row-h, 36px);
+  z-index: 4;
+  background: var(--sv-th-bg);
+  color: var(--sv-text-muted);
+  font-size: 11px;
+  font-weight: 400;
+  padding: 2px 12px;
+  height: 20px;
+  line-height: 16px;
+  box-sizing: border-box;
+  border-bottom: 2px solid var(--sv-border);
+  border-right: 1px solid var(--sv-border-light);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  user-select: none;
 }
 
 /* Draggable Column Boundary Resizer */
@@ -1184,12 +1499,18 @@ html.sv-standalone body {
   cursor: default;
 }
 
-.sideview-container .sideview-pipe-choice {
+.sideview-container .sideview-pipe-choice,
+.sideview-container .sideview-code-choice {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   font-size: 11px;
   color: var(--sv-text-muted);
+}
+
+/* the bar must fit at 560px: the controls wrap, the count stays on the right */
+.sideview-container.sv-narrow .sideview-pipeline-bar {
+  flex-wrap: wrap;
 }
 
 .sideview-container .sideview-step-count {
@@ -1223,8 +1544,10 @@ html.sv-standalone body {
   text-decoration: line-through;
 }
 
+/* Basis 0, not auto: a join step wraps (for its key-check line), and an auto basis would size the
+   label to its full text and push the step's buttons onto a second line. */
 .sideview-container .sideview-step-text {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1244,7 +1567,8 @@ html.sv-standalone body {
 }
 
 .sideview-container .sideview-step select,
-.sideview-container .sideview-pipe-select {
+.sideview-container .sideview-pipe-select,
+.sideview-container .sideview-code-select {
   font-size: 11px;
   padding: 1px 2px;
   border: 1px solid var(--sv-border);
@@ -1259,6 +1583,7 @@ html.sv-standalone body {
 }
 
 .sideview-container .sideview-step-diag {
+  order: 3;
   flex: 1 0 100%;
   display: flex;
   align-items: center;
@@ -1301,6 +1626,298 @@ html.sv-standalone body {
 
 .sideview-container .sideview-step-diag.is-pending {
   cursor: default;
+}
+
+/* Join step options (join type, date rule, Strict) and the inline date-rule row */
+.sideview-container .sideview-step.is-join {
+  flex-wrap: wrap;
+}
+
+/* A join step: the label and its buttons on the first line, its options and the rule row below */
+.sideview-container .sideview-step-joinopts {
+  order: 1;
+  flex: 1 0 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.sideview-container .sideview-step-rule {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 3px 4px;
+  border: 1px solid transparent;
+  border-radius: var(--sv-radius-sm);
+  background: none;
+  color: var(--sv-text-muted);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.sideview-container .sideview-step-rule:hover {
+  background: var(--sv-hover-overlay);
+}
+
+.sideview-container .sideview-step-rule.has-rule,
+.sideview-container .sideview-step-rule.is-open {
+  color: var(--sv-primary-text);
+  background: var(--sv-primary-subtle);
+}
+
+.sideview-container .sideview-step-rule.is-invalid {
+  color: var(--sv-danger-text);
+  background: var(--sv-danger-subtle);
+}
+
+.sideview-container .sideview-step-rule svg {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+}
+
+.sideview-container .sideview-step-rule-label {
+  white-space: nowrap;
+}
+
+.sideview-container .sideview-step-strict-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--sv-text);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.sideview-container .sideview-step-strict:disabled {
+  cursor: not-allowed;
+}
+
+.sideview-container .sideview-rule-row {
+  flex: 1 0 100%;
+  box-sizing: border-box;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 6px 8px;
+  order: 2;
+  margin-top: 2px;
+  padding: 6px;
+  border: 1px solid var(--sv-border-light);
+  border-radius: var(--sv-radius-sm);
+  background: var(--sv-surface-secondary);
+  color: var(--sv-text);
+}
+
+.sideview-container .sideview-rule-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 11px;
+}
+
+.sideview-container .sideview-rule-name {
+  max-width: 14em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--sv-text-muted);
+}
+
+.sideview-container .sideview-rule-row select,
+.sideview-container .sideview-rule-row input[type="number"] {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-width: 0;
+  font-size: 12px;
+  padding: 2px 4px;
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-sm);
+  background: var(--sv-surface);
+  color: var(--sv-text);
+}
+
+.sideview-container .sideview-rule-row input[type="number"] {
+  width: 5em;
+}
+
+.sideview-container .sideview-rule-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-bottom: 3px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.sideview-container .sideview-rule-msg {
+  order: 3;
+  flex: 1 0 100%;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--sv-danger-text);
+  overflow-wrap: anywhere;
+}
+
+.sideview-container .sideview-rule-msg:empty {
+  margin-top: -6px;
+}
+
+.sideview-container .sideview-rule-actions {
+  order: 2;
+  display: inline-flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.sideview-container .sideview-rule-apply,
+.sideview-container .sideview-rule-cancel {
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-sm);
+  background: var(--sv-surface);
+  color: var(--sv-text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.sideview-container .sideview-rule-apply {
+  background: var(--sv-primary);
+  border-color: var(--sv-primary);
+  color: var(--sv-text-inverse);
+}
+
+.sideview-container .sideview-rule-apply:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.sideview-container .sideview-rule-row :focus-visible,
+.sideview-container .sideview-step-rule:focus-visible,
+.sideview-container .sideview-step-strict:focus-visible {
+  outline: 2px solid var(--sv-focus-ring);
+  outline-offset: 1px;
+}
+
+/* The Columns button and picker of a join step: which right-table columns the join brings in */
+.sideview-container .sideview-step-cols {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: var(--sv-radius-sm);
+  background: none;
+  color: var(--sv-text-muted);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.sideview-container .sideview-step-cols:hover:not(:disabled) {
+  background: var(--sv-hover-overlay);
+}
+
+.sideview-container .sideview-step-cols.has-cols,
+.sideview-container .sideview-step-cols.is-open {
+  color: var(--sv-primary-text);
+  background: var(--sv-primary-subtle);
+}
+
+.sideview-container .sideview-step-cols:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.sideview-container .sideview-cols-row {
+  flex: 1 0 100%;
+  box-sizing: border-box;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  order: 2;
+  margin-top: 2px;
+  padding: 6px;
+  border: 1px solid var(--sv-border-light);
+  border-radius: var(--sv-radius-sm);
+  background: var(--sv-surface-secondary);
+  color: var(--sv-text);
+}
+
+.sideview-container .sideview-cols-heading {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--sv-text);
+  overflow-wrap: anywhere;
+}
+
+.sideview-container .sideview-cols-btn {
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-sm);
+  background: var(--sv-surface);
+  color: var(--sv-text);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.sideview-container .sideview-cols-break {
+  flex: 1 0 100%;
+  height: 0;
+}
+
+.sideview-container .sideview-cols-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 1 11em;
+  min-width: 0;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.sideview-container .sideview-cols-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sideview-container .sideview-cols-note {
+  flex: 0 0 auto;
+  color: var(--sv-text-muted);
+  white-space: pre;
+}
+
+.sideview-container .sideview-cols-box:disabled {
+  cursor: not-allowed;
+}
+
+.sideview-container.sv-narrow .sideview-cols-item {
+  flex: 1 0 100%;
+}
+
+.sideview-container .sideview-cols-row :focus-visible,
+.sideview-container .sideview-step-cols:focus-visible {
+  outline: 2px solid var(--sv-focus-ring);
+  outline-offset: 1px;
 }
 
 .sideview-container .sideview-joincheck {
@@ -1377,6 +1994,24 @@ html.sv-standalone body {
   background: var(--sv-primary-subtle);
 }
 
+.sideview-container .sideview-joincheck-rule {
+  font-weight: 400;
+  color: var(--sv-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.sideview-container .sideview-joincheck-note {
+  margin: 4px 0 6px;
+  color: var(--sv-text-muted);
+  font-size: 12px;
+}
+
+.sideview-container .sideview-joincheck-strict {
+  margin: 6px 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
 .sideview-container .sideview-joincheck-list {
   margin: 0 0 6px;
   padding-left: 16px;
@@ -1386,8 +2021,216 @@ html.sv-standalone body {
   color: var(--sv-warning-text);
 }
 
+.sideview-container .sideview-joincheck-cdisc-title {
+  margin: 6px 0 2px;
+  color: var(--sv-text-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.sideview-container .sideview-joincheck-cdisc li {
+  color: var(--sv-text-muted);
+}
+
 .sideview-container .sideview-joincheck-errors li {
   color: var(--sv-danger-text);
+}
+
+/* SUPP-- merge: the Merge into card button, its target menu and the merge check report */
+.sideview-container .sideview-supp-btn {
+  gap: 4px;
+  padding: 3px 6px;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--sv-primary-text);
+}
+
+.sideview-container .sideview-supp-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+  color: var(--sv-text-muted);
+}
+
+.sideview-container .sideview-supp-btn:disabled:hover {
+  background: none;
+}
+
+/* the header must fit at 560px: the icon stays, the label is the aria-label */
+.sideview-container.sv-narrow .sideview-supp-label {
+  display: none;
+}
+
+.sideview-container .sideview-supp-menu {
+  position: absolute;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  min-width: 96px;
+  padding: 4px;
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-md);
+  background: var(--sv-surface);
+  box-shadow: var(--sv-shadow-popover);
+  font-family: var(--sv-font);
+}
+
+.sideview-container .sideview-supp-menu-item {
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--sv-radius-sm);
+  background: transparent;
+  color: var(--sv-text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sideview-container .sideview-supp-menu-item:hover,
+.sideview-container .sideview-supp-menu-item:focus-visible {
+  background: var(--sv-hover-overlay);
+}
+
+.sideview-container .sideview-supp-menu-item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* a merge line that is still checking (or could not check) opens the report too */
+.sideview-container button.sideview-step-diag.is-pending[data-step-action="supp-diag"] {
+  cursor: pointer;
+}
+
+.sideview-container .sideview-step-refresh {
+  order: 3;
+  margin: 2px 0 0 4px;
+  padding: 1px 8px;
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-sm);
+  background: var(--sv-surface);
+  color: var(--sv-primary-text);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.sideview-container .sideview-derive-offers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.sideview-container .sideview-derive-btn {
+  padding: 3px 10px;
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-sm);
+  background: var(--sv-surface);
+  color: var(--sv-primary-text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sideview-container .sideview-derive-btn:hover {
+  background: var(--sv-surface-secondary);
+}
+
+.sideview-container .sideview-step.is-waiting .sideview-step-text {
+  color: var(--sv-text-muted);
+}
+
+.sideview-container .sideview-card[data-derived="true"] .sideview-card-header {
+  box-shadow: inset 3px 0 0 var(--sv-primary);
+}
+
+.sideview-container .sideview-suppcheck-subtitle {
+  margin: 6px 0 2px;
+  color: var(--sv-text-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.sideview-container .sideview-suppcheck-combine {
+  margin: 4px 0;
+  color: var(--sv-text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.sideview-container .sideview-suppcheck-problems li {
+  color: var(--sv-danger-text);
+}
+
+.sideview-container .sideview-suppcheck-samples,
+.sideview-container .sideview-suppcheck-columns {
+  margin: 0 0 6px;
+  padding-left: 16px;
+}
+
+.sideview-container .sideview-suppcheck-columns li span {
+  margin-left: 6px;
+  color: var(--sv-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.sideview-container .sideview-suppcheck-drift {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 0 0 8px;
+  padding: 6px 8px;
+  border-radius: var(--sv-radius-sm);
+  background: var(--sv-warning-subtle);
+  color: var(--sv-warning-text);
+}
+
+.sideview-container .sideview-suppcheck-drift ul {
+  flex: 1 0 100%;
+  order: 3;
+  margin: 0;
+  padding-left: 16px;
+}
+
+.sideview-container .sideview-suppcheck-refresh {
+  margin-left: auto;
+  padding: 2px 10px;
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-sm);
+  background: var(--sv-surface);
+  color: var(--sv-primary-text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.sideview-container .sideview-suppcheck-preview {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  margin-bottom: 8px;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.sideview-container .sideview-suppcheck-preview th,
+.sideview-container .sideview-suppcheck-preview td {
+  padding: 2px 6px;
+  border-bottom: 1px solid var(--sv-border-light);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.sideview-container .sideview-suppcheck-preview th {
+  font-weight: 600;
+}
+
+.sideview-container .sideview-suppcheck-preview td.is-na {
+  color: var(--sv-text-muted);
+  font-style: italic;
 }
 
 /* Builder tabs (Filter, Arrange, Mutate, Recode, Summarise) */
@@ -1587,6 +2430,19 @@ html.sv-standalone body {
 }
 
 
+/* Visually hidden, still read by screen readers (live-region announcer). */
+.sideview-container .sv-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 /* Toast Notifications */
 .sideview-toast-stack {
   position: absolute;
@@ -1639,7 +2495,8 @@ html.sv-standalone body {
   border-left: 4px solid var(--sv-warning);
 }
 
-.sideview-toast-danger {
+.sideview-toast-danger,
+.sideview-toast-error {
   border-left: 4px solid var(--sv-danger);
 }
 
@@ -1888,6 +2745,15 @@ html.sv-standalone body {
   filter: drop-shadow(0 0 5px var(--sv-suggested-glow));
 }
 
+/* A CDISC key set: slightly heavier than a heuristic suggestion; hover is inherited */
+.sideview-container .sideview-spline-suggested-cdisc {
+  stroke-width: 3px;
+}
+
+.sideview-container .sideview-spline-suggested-cdisc.is-hover {
+  stroke-width: 3.5px;
+}
+
 /* Tooltip for suggested splines */
 .sideview-suggested-tooltip {
   position: absolute;
@@ -2125,6 +2991,51 @@ html.sv-standalone body {
   font-weight: 600;
 }
 
+.sideview-container .sideview-shortcuts-switch {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin: 0 0 10px;
+  padding: 6px 4px;
+  background: transparent;
+  color: var(--sv-text);
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+}
+
+.sideview-container .sideview-shortcuts-switch-track {
+  position: relative;
+  flex: none;
+  width: 32px;
+  height: 18px;
+  background: var(--sv-surface-tertiary);
+  border: 1px solid var(--sv-border);
+  border-radius: 9px;
+}
+
+.sideview-container .sideview-shortcuts-switch-track::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  background: var(--sv-text-muted);
+  border-radius: 50%;
+}
+
+.sideview-container .sideview-shortcuts-switch[aria-checked="true"] .sideview-shortcuts-switch-track {
+  background: var(--sv-primary-subtle);
+  border-color: var(--sv-primary);
+}
+
+.sideview-container .sideview-shortcuts-switch[aria-checked="true"] .sideview-shortcuts-switch-track::after {
+  left: 16px;
+  background: var(--sv-primary);
+}
+
 .sideview-container .sideview-shortcuts dl {
   display: grid;
   grid-template-columns: max-content 1fr;
@@ -2139,6 +3050,17 @@ html.sv-standalone body {
 .sideview-container .sideview-shortcuts dd {
   margin: 0;
   color: var(--sv-text-muted);
+}
+
+.sideview-container .sideview-shortcuts-sub {
+  margin: 14px 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sv-text);
+}
+
+.sideview-container .sideview-shortcuts [data-sv-access-keys] dt {
+  white-space: normal;
 }
 
 .sideview-container .sideview-shortcuts kbd {
@@ -2353,6 +3275,7 @@ html.sv-standalone body {
   padding: 0 4px;
   font-family: var(--sv-font-mono);
   font-size: 10px;
+  color: var(--sv-text);
   background: var(--sv-surface-secondary);
   border: 1px solid var(--sv-border);
   border-radius: var(--sv-radius-sm);
@@ -2396,6 +3319,13 @@ html.sv-standalone body {
 .sideview-container .sideview-inspect-pick select {
   width: 100%;
   min-width: 0;
+  font-family: var(--sv-font);
+  font-size: 12px;
+  padding: 4px 6px;
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-sm);
+  background: var(--sv-surface);
+  color: var(--sv-text);
 }
 
 .sideview-container .sideview-inspect-body {
@@ -2427,6 +3357,13 @@ html.sv-standalone body {
   color: var(--sv-badge-type-text);
   font-size: 11px;
   white-space: nowrap;
+}
+
+/* A check that saw only part of a table (a preview of a larger one) says so. */
+.sideview-container .sideview-basis-note {
+  margin: 0 0 6px;
+  color: var(--sv-text-muted);
+  font-size: 12px;
 }
 
 .sideview-container .sideview-inspect-label {
@@ -2574,4 +3511,951 @@ html.sv-standalone body {
 /* A saved or embedded widget has no R session: hide the buttons that need one (#44). */
 .sideview-container.sv-embedded .sideview-drawer-actions [data-r-only] {
   display: none;
+}
+
+/* A module canvas started without llm_fn has no AI bar and no Copilot tab */
+.sideview-container.sv-no-llm .sideview-ai-bar,
+.sideview-container.sv-no-llm .sideview-drawer-tab[data-tab="chat"] {
+  display: none;
+}
+
+/* CDISC domain badge in the card title bar, and the dataset line in the inspector. */
+.sideview-container .sideview-badge-cdisc {
+  background: var(--sv-surface-secondary);
+  color: var(--sv-text);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  cursor: help;
+}
+.sideview-container .sideview-badge-cdisc.sv-cdisc-sdtm { background: var(--sv-cdisc-sdtm); color: var(--sv-cdisc-sdtm-text); }
+.sideview-container .sideview-badge-cdisc.sv-cdisc-send { background: var(--sv-cdisc-send); color: var(--sv-cdisc-send-text); }
+.sideview-container .sideview-badge-cdisc.sv-cdisc-adam { background: var(--sv-cdisc-adam); color: var(--sv-cdisc-adam-text); }
+.sideview-container .sideview-inspect-dataset {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--sv-text-muted);
+}
+
+/* WCAG 2.2 AA target size (2.5.8): icon buttons are at least 24 x 24 px */
+.sideview-container .sideview-icon-btn,
+.sideview-container .sideview-th-btn {
+  min-width: 24px;
+  min-height: 24px;
+  box-sizing: border-box;
+}
+
+/* ---- List view (text-first alternative to the canvas) ----
+   A normal-flow, scrolling column under the top bar. The canvas parts it replaces carry `hidden`. */
+.sideview-container [hidden] {
+  display: none !important;
+}
+
+.sideview-container .sideview-listview {
+  position: absolute;
+  inset: 0;
+  z-index: 100;
+  overflow-y: auto;
+  padding: calc(var(--sv-topbar-h, 56px) + 24px) 24px 96px;
+  background: var(--sv-canvas-bg);
+  color: var(--sv-text);
+  user-select: text;
+}
+
+.sideview-container .sideview-listview > * {
+  max-width: 72ch;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.sideview-container .sideview-lv-section {
+  margin: 0 auto 24px;
+}
+
+.sideview-container .sideview-lv-heading {
+  margin: 0 0 8px;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--sv-text);
+}
+
+.sideview-container .sideview-lv-heading:focus {
+  outline: 2px solid var(--sv-focus-ring);
+  outline-offset: 2px;
+}
+
+.sideview-container .sideview-lv-skips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin: 0 0 8px;
+}
+
+.sideview-container .sideview-listview .sideview-skip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 2px 4px;
+  color: var(--sv-primary-text, var(--sv-primary));
+  text-decoration: underline;
+}
+
+.sideview-container .sideview-lv-summary-text {
+  margin: 0 0 12px;
+  line-height: 1.5;
+}
+
+.sideview-container .sideview-lv-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.sideview-container .sideview-lv-actions .sideview-btn,
+.sideview-container .sideview-lv-actions .sideview-shortcuts-switch {
+  min-height: 32px;
+  min-width: 24px;
+  width: auto;
+  margin: 0;
+}
+
+.sideview-container .sideview-lv-actions .sideview-btn[aria-pressed="true"] {
+  background: var(--sv-primary-subtle);
+  border-color: var(--sv-primary);
+}
+
+/* ---- List view: tables, columns, paged rows ---- */
+.sideview-container .sideview-lv-table {
+  margin: 0 0 24px;
+}
+
+.sideview-container .sideview-lv-table-heading {
+  margin: 16px 0 8px;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--sv-text);
+}
+
+.sideview-container .sideview-lv-table-heading:focus {
+  outline: 2px solid var(--sv-focus-ring);
+  outline-offset: 2px;
+}
+
+.sideview-container .sideview-lv-cols {
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.sideview-container .sideview-lv-cols > li {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--sv-border-light);
+}
+
+.sideview-container .sideview-lv-col-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.sideview-container .sideview-lv-col-actions .sideview-btn,
+.sideview-container .sideview-lv-pager .sideview-btn {
+  min-height: 28px;
+  min-width: 24px;
+  width: auto;
+  margin: 0;
+}
+
+.sideview-container .sideview-lv-profile p {
+  margin: 4px 0;
+  line-height: 1.5;
+}
+
+.sideview-container .sideview-lv-rows-wrap {
+  overflow-x: auto;
+}
+
+.sideview-container .sideview-lv-rows-table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 13px;
+}
+
+.sideview-container .sideview-lv-rows-table th,
+.sideview-container .sideview-lv-rows-table td {
+  padding: 4px 8px;
+  border: 1px solid var(--sv-border-light);
+  text-align: left;
+}
+
+.sideview-container .sideview-lv-pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.sideview-container .sideview-lv-pager input[type="number"] {
+  width: 8ch;
+  min-height: 28px;
+  padding: 0 6px;
+  color: var(--sv-text);
+  background: var(--sv-card-bg);
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-sm);
+}
+
+/* list view: join form, suggestions, Merge SUPP */
+.sideview-container .sideview-lv-row,
+.sideview-container .sideview-lv-pair,
+.sideview-container .sideview-lv-rulebox {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 12px;
+  margin: 8px 0;
+}
+
+.sideview-container .sideview-lv-colsbox {
+  margin: 8px 0;
+}
+
+.sideview-container .sideview-lv-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--sv-text);
+}
+
+.sideview-container .sideview-lv-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--sv-text);
+}
+
+.sideview-container .sideview-lv-select,
+.sideview-container .sideview-lv-field input[type="number"] {
+  min-height: 28px;
+  padding: 0 6px;
+  color: var(--sv-text);
+  background: var(--sv-card-bg);
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-sm);
+}
+
+.sideview-container .sideview-lv-suggestions {
+  margin: 8px 0;
+  padding-left: 18px;
+}
+
+.sideview-container .sideview-lv-suggestion {
+  margin: 4px 0;
+  color: var(--sv-text);
+}
+
+.sideview-container .sideview-lv-suggestion .sideview-btn {
+  margin-left: 8px;
+}
+
+.sideview-container .sideview-lv-join-result p,
+.sideview-container .sideview-lv-supp-result p,
+.sideview-container .sideview-lv-suggest-status {
+  margin: 4px 0;
+  color: var(--sv-text);
+}
+
+.sideview-container .sideview-lv-supp {
+  margin: 12px 0;
+}
+
+.sideview-container .sideview-lv-supp-heading {
+  margin: 0 0 4px;
+  font-size: 14px;
+  color: var(--sv-text);
+}
+
+/* List view: the drawer's panes moved into the Transform, Pipeline, Code and Copilot sections */
+.sideview-container .sideview-lv-subheading {
+  margin: 16px 0 6px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--sv-text);
+}
+
+.sideview-container .sideview-lv-subheading:focus {
+  outline: 2px solid var(--sv-focus-ring);
+  outline-offset: 2px;
+}
+
+.sideview-container .sideview-listview .sideview-tab-pane {
+  display: block;
+}
+
+.sideview-container .sideview-listview .sideview-chat-pane {
+  display: flex;
+  height: auto;
+}
+
+.sideview-container .sideview-listview .sideview-drawer-actions {
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius);
+}
+
+/* ---- Accessible canvas (sv-access): low-vision layout ---------------------
+   Text >= 16px, every control >= 24 x 24 px, a 3px focus ring, roomier rows,
+   and a text or shape cue on every badge that otherwise differs by colour only.
+   Nothing here applies while the switch is off. */
+.sideview-container.sv-access,
+.sideview-container.sv-access * {
+  font-size: 16px !important;
+}
+
+.sideview-container.sv-access .sideview-lv-heading,
+.sideview-container.sv-access .sideview-ai-icon {
+  font-size: 20px !important;
+}
+
+.sideview-container.sv-access .sideview-virtual-spacer td {
+  font-size: 0 !important;
+  line-height: 0 !important;
+}
+
+.sideview-container.sv-access :focus-visible {
+  outline: 3px solid var(--sv-focus-ring);
+  outline-offset: 2px;
+}
+
+/* Fixed line boxes sized for 11-12px text grow with it. */
+.sideview-container.sv-access .sideview-table thead .sv-label-row td {
+  height: auto;
+  line-height: 1.35;
+}
+
+.sideview-container.sv-access .sideview-cat-label {
+  line-height: 1.2;
+}
+
+.sideview-container.sv-access .sideview-na-badge {
+  line-height: 1.2;
+}
+
+/* Rows: 36px (VirtualTable.setRowHeight keeps the scroll maths in step). */
+.sideview-container.sv-access .sideview-table-virtual tbody tr,
+.sideview-container.sv-access .sideview-table.sideview-table-virtual tbody tr,
+.sideview-container.sv-access .sideview-table-virtual tbody td,
+.sideview-container.sv-access .sideview-table.sideview-table-virtual tbody td {
+  height: 36px;
+}
+
+.sideview-container.sv-access .sideview-table-virtual thead th {
+  width: 200px;
+}
+
+/* 24 x 24 targets. */
+.sideview-container.sv-access button,
+.sideview-container.sv-access [role="switch"],
+.sideview-container.sv-access select,
+.sideview-container.sv-access input:not([type="checkbox"]):not([type="radio"]) {
+  min-width: 24px;
+  min-height: 24px;
+  box-sizing: border-box;
+}
+
+.sideview-container.sv-access input[type="checkbox"],
+.sideview-container.sv-access input[type="radio"] {
+  width: 24px;
+  height: 24px;
+}
+
+.sideview-container.sv-access a[href] {
+  display: inline-block;
+  min-height: 24px;
+  min-width: 24px;
+}
+
+.sideview-container.sv-access .sideview-col-port {
+  width: 24px;
+  height: 24px;
+}
+
+.sideview-container.sv-access .sideview-drawer-tabs {
+  flex-wrap: wrap;
+}
+
+.sideview-container.sv-access .sideview-drawer-content {
+  overflow-y: auto;
+}
+
+/* Cards grow with their text unless the user sized them (data-sv-user-sized). */
+.sideview-container.sv-access .sideview-card.sv-sized:not([data-sv-user-sized]):not(.is-maximized):not(.is-minimized) {
+  width: auto !important;
+  height: auto !important;
+  max-width: 760px;
+}
+
+.sideview-container.sv-access .sideview-card.sv-sized:not([data-sv-user-sized]) .sideview-card-body {
+  max-height: 480px;
+}
+
+/* Badges that differ by colour alone also say what they are. */
+.sideview-container.sv-access .sideview-badge-cdisc.sv-cdisc-sdtm::before { content: "SDTM: "; }
+.sideview-container.sv-access .sideview-badge-cdisc.sv-cdisc-send::before { content: "SEND: "; }
+.sideview-container.sv-access .sideview-badge-cdisc.sv-cdisc-adam::before { content: "ADaM: "; }
+
+.sideview-container.sv-access .sideview-joincheck.is-warn::before,
+.sideview-container.sv-access .sideview-joincheck.is-error::before {
+  display: block;
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+.sideview-container.sv-access .sideview-joincheck.is-warn::before { content: "Warning"; color: var(--sv-warning-text); }
+.sideview-container.sv-access .sideview-joincheck.is-error::before { content: "Error"; color: var(--sv-danger-text); }
+
+.sideview-container.sv-access .sideview-discrepancy-exact::before,
+.sideview-container.sv-access .sideview-discrepancy-fuzzy::before,
+.sideview-container.sv-access .sideview-discrepancy-diff::before {
+  font-weight: 700;
+  margin-right: 4px;
+}
+.sideview-container.sv-access .sideview-discrepancy-exact::before { content: "="; content: "=" / ""; color: var(--sv-success-text); }
+.sideview-container.sv-access .sideview-discrepancy-fuzzy::before { content: "~"; content: "~" / ""; color: var(--sv-warning-text); }
+.sideview-container.sv-access .sideview-discrepancy-diff::before { content: "!="; content: "!=" / ""; color: var(--sv-danger-text); }
+.sideview-container.sv-access .sideview-discrepancy-diff { border-left-style: double !important; border-left-width: 4px !important; }
+.sideview-container.sv-access .sideview-discrepancy-fuzzy { border-left-style: dashed !important; }
+
+/* Header profiles: room for 16px labels. */
+.sideview-container.sv-access .sideview-cat-profile {
+  width: 96px;
+  height: 24px;
+}
+
+.sideview-container.sv-access .sideview-sparkline {
+  width: 72px;
+  height: 20px;
+}
+
+/* ---- Spline patterns and end markers --------------------------------------
+   Every accepted join carries data-sv-pat: the lowest of 0-5 no live join uses (a key set added
+   in one call shares one), else the live join count mod 6. The patterns and the arrowheads
+   apply under sv-access and forced-colors only; the default canvas keeps its solid splines.
+   Never 6 6 (suggested joins) or 4 4 (the draft line), so the three kinds stay apart.
+   Hover and active change width (5px) and keep the pattern. Patterned paths use butt caps:
+   round caps add half the stroke width at each dash end and close the 4px gaps. */
+.sideview-container .sideview-marker-shape {
+  display: none;
+}
+
+.sideview-container .sideview-marker-solid {
+  fill: var(--sv-connector-color);
+  fill: context-stroke;
+  stroke: none;
+}
+
+.sideview-container .sideview-marker-hollow {
+  fill: var(--sv-canvas-bg);
+  stroke: var(--sv-suggested);
+  stroke: context-stroke;
+  stroke-width: 2px;
+}
+
+.sideview-container.sv-access .sideview-marker-shape {
+  display: inline;
+}
+
+.sideview-container.sv-access .sideview-connector-path[data-sv-pat] { stroke-linecap: butt; }
+.sideview-container.sv-access .sideview-connector-path[data-sv-pat="0"] { stroke-dasharray: none; }
+.sideview-container.sv-access .sideview-connector-path[data-sv-pat="1"] { stroke-dasharray: 12 4; }
+.sideview-container.sv-access .sideview-connector-path[data-sv-pat="2"] { stroke-dasharray: 12 4 2 4; }
+.sideview-container.sv-access .sideview-connector-path[data-sv-pat="3"] { stroke-dasharray: 2 4; }
+.sideview-container.sv-access .sideview-connector-path[data-sv-pat="4"] { stroke-dasharray: 12 4 2 4 2 4; }
+.sideview-container.sv-access .sideview-connector-path[data-sv-pat="5"] { stroke-dasharray: 20 4 6 4; }
+
+/* The active (selected) spline keeps its pattern: no 6 4 dash, no marching. */
+.sideview-container.sv-access .sideview-connector-path.active {
+  animation: none;
+  stroke-width: 5px;
+}
+
+/* ---- Windows High Contrast / forced colours --------------------------------
+   System colours only; the dash patterns and markers apply here too, so joins stay
+   distinguishable when every colour is replaced. */
+@media (forced-colors: active) {
+  .sideview-container .sideview-marker-shape {
+    display: inline;
+  }
+
+  .sideview-container .sideview-marker-solid {
+    fill: CanvasText;
+    fill: context-stroke;
+  }
+
+  .sideview-container .sideview-marker-hollow {
+    fill: Canvas;
+    stroke: CanvasText;
+    stroke: context-stroke;
+  }
+
+  .sideview-container .sideview-connector-path {
+    stroke: CanvasText;
+    stroke-width: 3px;
+  }
+
+  .sideview-container .sideview-connector-path.is-hover,
+  .sideview-container .sideview-connector-path.active {
+    stroke: Highlight;
+    stroke-width: 5px;
+    filter: none;
+  }
+
+  .sideview-container .sideview-connector-path.active {
+    animation: none;
+  }
+
+  .sideview-container .sideview-connector-path[data-sv-pat] { stroke-linecap: butt; }
+  .sideview-container .sideview-connector-path[data-sv-pat="0"] { stroke-dasharray: none; }
+  .sideview-container .sideview-connector-path[data-sv-pat="1"] { stroke-dasharray: 12 4; }
+  .sideview-container .sideview-connector-path[data-sv-pat="2"] { stroke-dasharray: 12 4 2 4; }
+  .sideview-container .sideview-connector-path[data-sv-pat="3"] { stroke-dasharray: 2 4; }
+  .sideview-container .sideview-connector-path[data-sv-pat="4"] { stroke-dasharray: 12 4 2 4 2 4; }
+  .sideview-container .sideview-connector-path[data-sv-pat="5"] { stroke-dasharray: 20 4 6 4; }
+
+  .sideview-container .sideview-col-port {
+    background: ButtonFace;
+    border: 2px solid ButtonText;
+    box-shadow: none;
+  }
+
+  .sideview-container .sideview-col-port:hover,
+  .sideview-container .sideview-col-port.connecting {
+    background: Highlight;
+    border-color: ButtonText;
+    box-shadow: none;
+  }
+
+  .sideview-container .sideview-card {
+    border: 1px solid CanvasText;
+  }
+
+  .sideview-container :focus-visible {
+    outline: 3px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+
+/* ---- prefers-contrast: more -------------------------------------------------
+   Borders, ports, splines and the focus ring take the stronger values of the access tokens.
+   No layout, text size or zoom change. The dark and auto blocks are kept equal. */
+@media (prefers-contrast: more) {
+  .sideview-container {
+    --sv-border: #475569;
+    --sv-border-focus: #1d4ed8;
+    --sv-focus-ring: #1d4ed8;
+    --sv-port: #475569;
+    --sv-connector-color: #1d4ed8;
+  }
+
+  .sideview-container.sv-theme-dark {
+    --sv-border: #94a3b8;
+    --sv-border-focus: #93c5fd;
+    --sv-focus-ring: #fde047;
+    --sv-port: #94a3b8;
+    --sv-connector-color: #93c5fd;
+  }
+
+  .sideview-container .sideview-col-port {
+    border-color: var(--sv-border);
+  }
+
+  .sideview-container :focus-visible {
+    outline: 3px solid var(--sv-focus-ring);
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-contrast: more) and (prefers-color-scheme: dark) {
+  .sideview-container.sv-theme-auto {
+    --sv-border: #94a3b8;
+    --sv-border-focus: #93c5fd;
+    --sv-focus-ring: #fde047;
+    --sv-port: #94a3b8;
+    --sv-connector-color: #93c5fd;
+  }
+}
+
+/* ---- Accessible canvas: keyboard joins (connect source, join menu) ---- */
+.sideview-container.sv-access th.sv-kb-connect-source {
+  outline: 3px dashed var(--sv-focus-ring);
+  outline-offset: -3px;
+  background: var(--sv-primary-subtle);
+}
+.sideview-container.sv-access .sideview-kb-menu {
+  position: absolute;
+  z-index: 125;
+  display: flex;
+  flex-direction: column;
+  min-width: 200px;
+  max-width: 360px;
+  padding: 4px;
+  background: var(--sv-surface);
+  color: var(--sv-text);
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-md);
+  box-shadow: var(--sv-shadow-popover);
+  font-family: var(--sv-font);
+}
+.sideview-container.sv-access .sideview-kb-menu [role="menuitem"] {
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--sv-text);
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.sideview-container.sv-access .sideview-kb-menu [role="menuitem"]:hover {
+  background: var(--sv-hover-overlay);
+}
+.sideview-container.sv-access .sideview-kb-menu [role="menuitem"]:focus-visible {
+  background: var(--sv-primary-subtle);
+  color: var(--sv-primary-text);
+}
+/* Stack tab: pick 2 to 8 cards, check their columns, open the stacked card */
+.sideview-container .sideview-stack {
+  min-width: 0;
+}
+
+.sideview-container .sideview-stack-picker {
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--sv-border-light);
+  border-radius: var(--sv-radius-sm);
+  min-width: 0;
+}
+
+.sideview-container .sideview-stack-picker legend {
+  padding: 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--sv-text-muted);
+}
+
+.sideview-container .sideview-stack-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr));
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sideview-container .sideview-stack-card label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-sm);
+  background: var(--sv-surface);
+  color: var(--sv-text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.sideview-container .sideview-stack-card label:has(input:checked) {
+  background: var(--sv-primary-subtle);
+  border-color: var(--sv-primary);
+}
+
+.sideview-container .sideview-stack-card label:has(input:focus-visible) {
+  outline: 2px solid var(--sv-focus-ring);
+  outline-offset: 1px;
+}
+
+.sideview-container .sideview-stack-card span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sideview-container .sideview-stack-order {
+  margin: 4px 0 0;
+  padding-left: 20px;
+  font-size: 12px;
+  color: var(--sv-text);
+  overflow-wrap: anywhere;
+}
+
+.sideview-container .sideview-stack-actions {
+  justify-content: flex-start;
+}
+
+.sideview-container .sideview-stack-result {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sideview-container .sideview-stack-error {
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--sv-danger-border);
+  border-radius: var(--sv-radius-sm);
+  background: var(--sv-danger-subtle);
+  color: var(--sv-danger-text);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.sideview-container .sideview-stack-scroll,
+.sideview-container .sideview-stack-code {
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--sv-border-light);
+  border-radius: var(--sv-radius-sm);
+}
+
+.sideview-container .sideview-stack-table {
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sideview-container .sideview-stack-table caption {
+  padding: 4px 6px;
+  text-align: left;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--sv-text-muted);
+}
+
+.sideview-container .sideview-stack-table th,
+.sideview-container .sideview-stack-table td {
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--sv-border-light);
+  text-align: left;
+  vertical-align: top;
+}
+
+.sideview-container .sideview-stack-table thead th {
+  background: var(--sv-th-bg);
+  color: var(--sv-text);
+  font-weight: 600;
+}
+
+.sideview-container .sideview-stack-table tbody th {
+  font-weight: 600;
+  color: var(--sv-text);
+  white-space: nowrap;
+}
+
+.sideview-container .sideview-stack-status {
+  margin: 0;
+  padding-left: 16px;
+  color: var(--sv-text);
+}
+
+.sideview-container .sideview-stack-fixfield {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--sv-text);
+}
+
+.sideview-container .sideview-stack-text {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: var(--sv-text);
+}
+
+.sideview-container .sideview-stack-code pre {
+  margin: 0;
+  padding: 6px 8px;
+  font-family: var(--sv-font-mono);
+  font-size: 11px;
+  color: var(--sv-text);
+  background: var(--sv-surface-secondary);
+}
+
+/* Compare tab: pick an old and a new version, check them by key, open the rows */
+.sideview-container .sideview-compare {
+  min-width: 0;
+}
+
+.sideview-container .sideview-compare-pick {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+
+.sideview-container .sideview-compare-keys {
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--sv-border-light);
+  border-radius: var(--sv-radius-sm);
+  min-width: 0;
+}
+
+.sideview-container .sideview-compare-keys legend {
+  padding: 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--sv-text-muted);
+}
+
+.sideview-container .sideview-compare-cols {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr));
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sideview-container .sideview-compare-col label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--sv-border);
+  border-radius: var(--sv-radius-sm);
+  background: var(--sv-surface);
+  color: var(--sv-text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.sideview-container .sideview-compare-col label:has(input:checked) {
+  background: var(--sv-primary-subtle);
+  border-color: var(--sv-primary);
+}
+
+.sideview-container .sideview-compare-col label:has(input:focus-visible) {
+  outline: 2px solid var(--sv-focus-ring);
+  outline-offset: 1px;
+}
+
+.sideview-container .sideview-compare-col span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sideview-container .sideview-compare-actions {
+  justify-content: flex-start;
+}
+
+.sideview-container .sideview-compare-result {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sideview-container .sideview-compare-error {
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--sv-danger-border);
+  border-radius: var(--sv-radius-sm);
+  background: var(--sv-danger-subtle);
+  color: var(--sv-danger-text);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.sideview-container .sideview-compare-text {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: var(--sv-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.sideview-container .sideview-compare-scroll,
+.sideview-container .sideview-compare-code {
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--sv-border-light);
+  border-radius: var(--sv-radius-sm);
+}
+
+.sideview-container .sideview-compare-table {
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sideview-container .sideview-compare-table caption {
+  padding: 4px 6px;
+  text-align: left;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--sv-text-muted);
+}
+
+.sideview-container .sideview-compare-table th,
+.sideview-container .sideview-compare-table td {
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--sv-border-light);
+  text-align: left;
+  vertical-align: top;
+}
+
+.sideview-container .sideview-compare-table thead th {
+  background: var(--sv-th-bg);
+  color: var(--sv-text);
+  font-weight: 600;
+}
+
+.sideview-container .sideview-compare-table tbody th {
+  font-weight: 600;
+  color: var(--sv-text);
+  white-space: nowrap;
+}
+
+.sideview-container .sideview-compare-offers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sideview-container .sideview-compare-offers .sideview-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.sideview-container .sideview-compare-details {
+  font-size: 12px;
+  color: var(--sv-text);
+}
+
+.sideview-container .sideview-compare-details summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.sideview-container .sideview-compare-details .sideview-compare-code {
+  margin-top: 6px;
+}
+
+.sideview-container .sideview-compare-code pre {
+  margin: 0;
+  padding: 6px 8px;
+  font-family: var(--sv-font-mono);
+  font-size: 11px;
+  color: var(--sv-text);
+  background: var(--sv-surface-secondary);
 }

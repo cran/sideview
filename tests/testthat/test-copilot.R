@@ -24,7 +24,7 @@ test_that("sv_suggest_mappings accepts list of sideview_cards and returns expect
   expect_s3_class(mappings, "data.frame")
   expect_equal(
     colnames(mappings),
-    c("from_table", "from_col", "to_table", "to_col", "confidence", "reason")
+    c("from_table", "from_col", "to_table", "to_col", "confidence", "reason", "group", "kind")
   )
   expect_type(mappings$from_table, "character")
   expect_type(mappings$from_col, "character")
@@ -134,18 +134,18 @@ test_that("gracefully handles cards without tabular data, single card, or empty 
   res_empty <- sv_suggest_mappings(list())
   expect_s3_class(res_empty, "data.frame")
   expect_equal(nrow(res_empty), 0)
-  expect_equal(colnames(res_empty), c("from_table", "from_col", "to_table", "to_col", "confidence", "reason"))
+  expect_equal(colnames(res_empty), c("from_table", "from_col", "to_table", "to_col", "confidence", "reason", "group", "kind"))
   
   # NULL input
   res_null <- sv_suggest_mappings(NULL)
   expect_equal(nrow(res_null), 0)
-  expect_equal(colnames(res_null), c("from_table", "from_col", "to_table", "to_col", "confidence", "reason"))
+  expect_equal(colnames(res_null), c("from_table", "from_col", "to_table", "to_col", "confidence", "reason", "group", "kind"))
   
   # Single card
   df <- data.frame(x = 1:5, y = 6:10)
   res_single <- sv_suggest_mappings(list(df))
   expect_equal(nrow(res_single), 0)
-  expect_equal(colnames(res_single), c("from_table", "from_col", "to_table", "to_col", "confidence", "reason"))
+  expect_equal(colnames(res_single), c("from_table", "from_col", "to_table", "to_col", "confidence", "reason", "group", "kind"))
   
   # Card with widget / non-grid type
   card_widget <- structure(
@@ -155,14 +155,14 @@ test_that("gracefully handles cards without tabular data, single card, or empty 
   card_valid <- sv_normalize(df, name = "DataCard")
   res_widget <- sv_suggest_mappings(list(card_valid, card_widget))
   expect_equal(nrow(res_widget), 0)
-  expect_equal(colnames(res_widget), c("from_table", "from_col", "to_table", "to_col", "confidence", "reason"))
+  expect_equal(colnames(res_widget), c("from_table", "from_col", "to_table", "to_col", "confidence", "reason", "group", "kind"))
   
   # Card with 0-row empty data frame
   df_empty <- data.frame(x = integer(0), y = character(0))
   card_empty <- sv_normalize(df_empty, name = "EmptyCard")
   res_empty_card <- sv_suggest_mappings(list(card_valid, card_empty))
   expect_equal(nrow(res_empty_card), 0)
-  expect_equal(colnames(res_empty_card), c("from_table", "from_col", "to_table", "to_col", "confidence", "reason"))
+  expect_equal(colnames(res_empty_card), c("from_table", "from_col", "to_table", "to_col", "confidence", "reason", "group", "kind"))
 })
 
 test_that("results are sorted by confidence descending", {
@@ -208,4 +208,45 @@ test_that("logical/boolean columns (e.g. is_active vs is_deleted) are not sugges
 
   # The integer id <-> id foreign key match should still be suggested
   expect_true(any(mappings$from_col == "id" & mappings$to_col == "id"))
+})
+
+test_that("splitReply keeps the prose before and after the code in order", {
+  out <- run_pipeline_js("
+    out = {
+      both: P.splitReply('Join first.\\n\\n```r\\nx\\n```\\n\\nThen count.'),
+      two: P.splitReply('A\\n```r\\nx\\n```\\nB\\n```\\ny\\n```\\nC'),
+      none: P.splitReply('  just prose  '),
+      empty: P.splitReply(null)
+    };
+  ")
+  expect_identical(out$both, list(before = "Join first.", after = "Then count.", hasCode = TRUE))
+  expect_identical(out$two$before, "A")
+  expect_identical(out$two$after, "B\n\nC")
+  expect_identical(out$none, list(before = "just prose", after = "", hasCode = FALSE))
+  expect_identical(out$empty, list(before = "", after = "", hasCode = FALSE))
+})
+
+test_that("sv_suggest_mappings returns an sv_mappings data frame that prints as sentences", {
+  df1 <- data.frame(patient_id = 1:5, age = c(20, 30, 40, 50, 60))
+  df2 <- data.frame(patient_id = 3:7, score = c(10, 20, 30, 40, 50))
+  m <- sv_suggest_mappings(list(patients = df1, visits = df2))
+  expect_s3_class(m, "sv_mappings")
+  expect_s3_class(m, "data.frame")
+  expect_true(nrow(m) >= 1L)
+  expect_identical(class(as.data.frame(m)), "data.frame")
+  expect_identical(names(as.data.frame(m)), names(m))
+  out <- capture.output(print(m))
+  expect_match(out[1], "^[0-9]+ suggested joins?[.]$")
+  expect_true(any(grepl("^patients[.]patient_id to visits[.]patient_id, confidence [0-9][.][0-9]{2}: .*[.]$", out)))
+  expect_output(print(m[0, ]), "No suggested joins.", fixed = TRUE)
+  expect_s3_class(sv_suggest_mappings(NULL), "sv_mappings")
+  expect_output(print(sv_suggest_mappings(NULL)), "No suggested joins.", fixed = TRUE)
+  expect_identical(capture.output(print(m[1, ]))[1], "1 suggested join.")
+  # a CDISC group is named on each of its rows
+  fx <- sv_cdisc_fixtures()
+  g <- sv_suggest_mappings(list(dm = fx$dm, ae = fx$ae))
+  expect_s3_class(g, "sv_mappings")
+  gl <- capture.output(print(g))
+  expect_true(any(grepl("^Group cdisc:[^:]+: ", gl)))
+  expect_false(any(grepl("[.][.]$", gl)))
 })

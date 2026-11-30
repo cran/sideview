@@ -1,16 +1,36 @@
-# sideview: Multi-Table 2D Infinite Canvas for R <img src="man/figures/logo.png" align="right" height="150" alt="sideview hex logo" />
+# sideview: Explore and Join Many Tables on a Zoomable Canvas <img src="man/figures/logo.png" align="right" height="150" alt="sideview hex logo" />
 
 <!-- badges: start -->
 [![R-CMD-check](https://github.com/lauyeehow1986-hub/sideview/actions/workflows/R-CMD-check.yaml/badge.svg)](https://github.com/lauyeehow1986-hub/sideview/actions/workflows/R-CMD-check.yaml)
+[![CRAN status](https://www.r-pkg.org/badges/version/sideview)](https://cran.r-project.org/package=sideview)
+![r-universe](https://lauyeehow1986-hub.r-universe.dev/badges/sideview)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Lifecycle: experimental](https://img.shields.io/badge/lifecycle-experimental-orange.svg)](https://lifecycle.r-lib.org/articles/stages.html#experimental)
 <!-- badges: end -->
 
 `sideview` puts **many tables side by side on a pan-and-zoom canvas**, so you can compare them, **connect columns to build joins**, check those joins before you run them, and take away **reproducible `tidyverse` code**. It runs as an **RStudio gadget** or as an **htmlwidget** you can save to HTML or embed in Quarto and R Markdown.
 
+<img src="man/figures/overview.png" width="100%" alt="The sideview canvas: four tables side by side, with a minimap, toolbar and AI bar" />
+
+**[Take the visual tour](https://lauyeehow1986-hub.github.io/sideview/articles/tour.html)** to see every feature in a screenshot.
+
+<img src="man/figures/cdisc-canvas.png" width="100%" alt="CDISC tables on the canvas: DM, AE, SUPPAE and ADSL cards with domain badges, and a Merge into AE button on the SUPPAE card" />
+
 ## Installation
 
-Install the development version from GitHub:
+Install from CRAN:
+
+```r
+install.packages("sideview")
+```
+
+Or get the newest version from r-universe (binaries for Windows and macOS):
+
+```r
+install.packages("sideview", repos = c("https://lauyeehow1986-hub.r-universe.dev", "https://cloud.r-project.org"))
+```
+
+Or install the development version from GitHub:
 
 ```r
 # install.packages("remotes")
@@ -21,10 +41,18 @@ remotes::install_github("lauyeehow1986-hub/sideview")
 
 - **Many Tables at Once**: `data.frame`, `tibble`, `table`, `matrix`, `gt`, `flextable`, `arrow` tables and datasets, and `duckdb` connections each become a card on one canvas. Tables of 100,000+ rows scroll smoothly.
 - **Canvas Navigation**: Wheel zoom (15%–350%), pan, drag and snap cards, **Fit** and **Arrange**, a minimap, `Ctrl+K` to find a card or column, and double-click a card title to zoom to it.
+- **Screen Reader Ready**: a list view (`view = "list"`) and plain-sentence results; checked with automated WCAG tests (axe) and real-browser keyboard tests; the NVDA script was run once in Edge with NVDA 2026.2 (all 15 tasks as written; the RStudio dialog and Viewer pane were not covered); not yet tested by blind users. See the [screen reader article](https://lauyeehow1986-hub.github.io/sideview/articles/screen-reader.html).
 - **Visual Joins**:
   - Draw a spline between two columns to generate `dplyr` joins, including multi-key joins.
   - `sv_suggest_mappings()` proposes likely keys from name, type and value overlap.
   - **Join diagnostics** (`sv_join_diagnostics()`) show match rates both ways, unmatched keys, 1:1 / 1:m / m:m relationships, rows per join type, and NA, spacing or case problems in keys.
+- **CDISC Awareness**: SDTM, SEND and ADaM tables get a domain badge (`DM`, `AE`, `ADSL`, ...) and variable labels, and `sv_read_cdisc()` reads `.xpt`, `.sas7bdat`, Dataset-JSON and parquet files. See the [CDISC article](https://lauyeehow1986-hub.github.io/sideview/articles/cdisc.html). Auto Map suggests CDISC join keys, and a **Merge into AE** button folds a `SUPPAE` (or `SUPPQUAL`) table into its parent with a merge check. It is for awareness, not conformance checking.
+- **Pharmaverse Code**: `code_style = "pharmaverse"` (or the Code select in the pipeline bar) writes a SUPP-- merge with `metatools::combine_supp()` when its result equals the `dplyr` code's, and says why when it does not. Running that code needs `metatools` 0.3.0 or later.
+- **Join Columns and `admiral`**: a join step has a **Columns** picker to bring in only some of the right table's columns, and in the pharmaverse style an eligible left join is written with `admiral::derive_vars_merged()` when its result equals the `dplyr` code's, and says why when it does not. Running that code needs `admiral` 1.1.0 or later.
+- **Date-Window Joins**: Click the calendar on a join step to join on a date rule (a window of days, between, nearest before or after, overlaps). The join check shows the rows the rule dropped, and **Strict** adds dplyr's `relationship` and `unmatched` checks.
+- **Rows Behind the Counts**: A join check or a SUPP check offers buttons that open the unmatched, outside-the-window, orphan or bad-`IDVARVAL` rows as a card of their own, with code that rebuilds them (`sv_unmatched()`, `sv_supp_orphans()` in the console). Works with lazy `arrow` and `duckdb` tables and in the list view.
+- **Stack Tables**: `sv_stack_check()` / `sv_stack()` and the Stack tab line up columns, flag type, label and near-miss differences, and open the stacked table as a card.
+- **Compare Data Cuts**: `sv_compare()` and the Compare tab count rows added, removed and changed by key, list type changes, and open each set of rows as a card.
 - **Composable Pipeline**: Every sort, filter, join, rename, recode, mutate, reshape or summarise becomes a step you can toggle, reorder or delete, with undo/redo and a `%>%` / `|>` choice. Sorts and filters run on the full data in R, not just the rows on screen.
 - **Data Quality**:
   - Header sparklines and missingness badges.
@@ -68,5 +96,32 @@ save_sideview(sideview_widget(patients, visits), file = "study_overview.html")
 ```
 
 To embed the canvas in Quarto or R Markdown, put `sideview_widget(patients, visits, height = "650px")` in a chunk.
+
+## In your own Shiny app
+
+`sideviewUI()` and `sideviewServer()` put an R-backed canvas into any Shiny app, several per page. Sorting, filtering, lazy arrow/duckdb tables, the join check and the column inspector run in R, as in the gadget. The server adds, replaces and removes tables through a proxy and reads back what the user built:
+
+```r
+library(shiny)
+library(sideview)
+
+ui <- fluidPage(
+  actionButton("refresh", "Refresh labs"),
+  sideviewUI("review", height = "560px"),
+  verbatimTextOutput("code")
+)
+server <- function(input, output, session) {
+  px <- sideviewServer("review", cards = list(visits = visits, labs = labs_now()))
+  observeEvent(input$refresh, {
+    px <- sideviewProxy("review")
+    sv_replace_card(px, "labs", labs_now())
+    sv_highlight(px, "labs", "lab_date")
+  })
+  output$code <- renderText(px$code())
+}
+shinyApp(ui, server)
+```
+
+A replace keeps the card where it is; steps that name a column the new table lacks are disabled, not deleted, and one toast says so. `px$code()`, `px$pipeline()`, `px$state()` and `px$cards()` are reactives. Insert Script, Run & Exit, Run in R and Run Console are off in a module, because any visitor to a deployed app could forge the code they would run. `$code()` is composed in the browser: treat it as untrusted text to show, save or review, and never `eval()` it unattended. A complete app with two canvases is in `system.file("examples/proxy", package = "sideview")`.
 
 `sideview` is a research and education tool for exploring and preparing data. It is not medical device software and is not intended for clinical decisions.

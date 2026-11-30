@@ -10,13 +10,35 @@
 #' The canvas runs this whenever two columns are connected and shows the result
 #' on the join step and in the Discrepancy tab.
 #'
-#' @param x,y Data frames to join (`x` is the left table).
+#' @section Duckdb and Arrow tables:
+#' When `x` or `y` is a duckdb table or an Arrow table, the check runs inside
+#' duckdb on the whole table and only the counts come back into R; the result
+#' equals the one for the same data held in memory. If the tables are on two
+#' different duckdb connections the check does not run. Arrow tables are
+#' handed to duckdb with `arrow::to_duckdb()`, and a data frame is registered
+#' temporarily; both are removed afterwards. Known differences from the
+#' in-memory check: keys of different types are compared as text, double keys
+#' are compared exactly, and an in-memory POSIXct key is compared as text where
+#' a database key is compared as an instant. A date rule runs in duckdb too; its
+#' date-time columns are compared as UTC instants (taken with `epoch_us()`, so
+#' the session `TimeZone` and the ICU extension play no part), and a date-time
+#' window adds whole days of 24 hours, as the in-memory check does.
+#'
+#' @param x,y Tables to join (`x` is the left table): data frames, or duckdb
+#'   tables and Arrow tables, which are checked in full without loading them into R.
 #' @param by Join columns: a character vector as in [dplyr::left_join()], where
 #'   names are columns of `x` and values columns of `y`
 #'   (`c("id", "site" = "site_code")`). Unnamed entries use the same name on
 #'   both sides.
 #' @param sample_n Number of unmatched keys to list for each side.
 #' @param x_name,y_name Table names used in messages.
+#' @param rule Optional date rule for the join, a list with the fields of a join
+#'   step's rule: `shape` (`"between"`, `"window"`, `"before"`, `"after"` or
+#'   `"overlaps"`) and its columns (`xCol`, `yCol`, `yFrom`, `yTo`, `xFrom`, `xTo`), a
+#'   window's whole-number `from` and `to` (days, -3650 to 3650) and, for
+#'   `"before"`/`"after"`, `inclusive`. The check then counts the rows the rule
+#'   keeps, with `na_matches = "never"`: under a rule a missing key matches
+#'   nothing. A rule that does not hold (see the message) is an error.
 #'
 #' @return An object of class `sv_join_diagnostics`: a list with `by`
 #'   (data frame of `x`/`y` columns), `n_x`, `n_y`, `distinct_x`, `distinct_y`,
@@ -25,14 +47,29 @@
 #'   `dup_keys_x`, `dup_keys_y` (keys that occur more than once),
 #'   `relationship`, `rows` (named list of row counts per join type),
 #'   `unmatched_x`, `unmatched_y` (sample keys), `type_issues`, `hints` (list
-#'   of `fix`, `label`, `extra_x`, `extra_y`), `warnings` and `status`
-#'   (`"ok"`, `"warn"` or `"error"`).
+#'   of `fix`, `label`, `extra_x`, `extra_y`), `strict_args`, `warnings` and
+#'   `status` (`"ok"`, `"warn"` or `"error"`).
+#'
+#'   `strict_args` is a named list with an entry per join type (`left_join`,
+#'   `inner_join`, `right_join`, `full_join`) holding the arguments a Strict
+#'   join writes (`relationship`, and `unmatched = "error"` when every row of
+#'   the checked side has a partner); an entry is absent when Strict would write
+#'   nothing for that type (no matches; right and full joins under a nearest-match
+#'   rule). With a `rule` the result also has `rule`, `rule_kind` (the kind of the
+#'   rule's first `x` column), `rule_dropped_x` and `rule_dropped_y` (rows that have a
+#'   key partner but no pair that satisfies the rule), and `rows$right_join` /
+#'   `rows$full_join` are `NA` under a nearest-match rule.
 #' @export
 #' @examples
 #' patients <- data.frame(id = c(1, 2, 3, 4), age = c(40, 51, 62, 33))
 #' visits <- data.frame(id = c(1, 1, 2, 5), visit = 1:4)
 #' sv_join_diagnostics(patients, visits, by = "id")
-sv_join_diagnostics <- function(x, y, by, sample_n = 5L, x_name = "x", y_name = "y") {
+sv_join_diagnostics <- function(x, y, by, sample_n = 5L, x_name = "x", y_name = "y", rule = NULL) {
+  if (sv_is_lazy_input(x) || sv_is_lazy_input(y)) {
+    # the lazy twin checks the rule with the same sv_join_rule_problem() message
+    return(sv_lazy_join_diagnostics(x, y, by, sample_n = sample_n, x_name = x_name, y_name = y_name,
+                                    rule = rule))
+  }
   if (!is.data.frame(x) || !is.data.frame(y)) stop("`x` and `y` must be data frames.", call. = FALSE)
   if (!is.character(by) || !length(by)) stop("`by` must name at least one key column.", call. = FALSE)
   by_x <- if (is.null(names(by))) by else ifelse(nzchar(names(by)), names(by), by)
@@ -45,6 +82,25 @@ sv_join_diagnostics <- function(x, y, by, sample_n = 5L, x_name = "x", y_name = 
   kx <- sv_join_keys(x[by_x])
   ky <- sv_join_keys(y[by_y])
   core <- sv_join_counts(kx, ky)
+
+  nearest <- FALSE
+  if (!is.null(rule)) {
+    problem <- sv_join_rule_problem(rule, vapply(x, sv_key_kind, character(1)),
+                                    vapply(y, sv_key_kind, character(1)))
+    if (!is.null(problem)) stop(problem, call. = FALSE)
+    rule <- sv_join_rule_normalize(rule)
+    nearest <- rule$shape %in% c("before", "after")
+    pairs <- sv_join_rule_pairs(x, y, by_x, by_y, rule)
+    rc <- sv_join_rule_counts(pairs, nrow(x), nrow(y), core, nearest)
+    # rows with a key partner (a missing key has none) but no rule pair
+    has_x <- !sv_join_any_na(x[by_x]) & kx %in% ky[!sv_join_any_na(y[by_y])]
+    has_y <- !sv_join_any_na(y[by_y]) & ky %in% kx[!sv_join_any_na(x[by_x])]
+    rule_dropped_x <- sum(has_x) - rc$matched_x
+    rule_dropped_y <- sum(has_y) - rc$matched_y
+    core$unmatched_x <- unique(kx[rc$unmatched_rows_x])
+    core$unmatched_y <- unique(ky[rc$unmatched_rows_y])
+    for (f in c("matched_x", "matched_y", "relationship", "rows")) core[[f]] <- rc[[f]]
+  }
 
   out <- list(
     by = data.frame(x = by_x, y = by_y, stringsAsFactors = FALSE),
@@ -61,8 +117,16 @@ sv_join_diagnostics <- function(x, y, by, sample_n = 5L, x_name = "x", y_name = 
     unmatched_x = sv_join_decode(utils::head(core$unmatched_x, sample_n)),
     unmatched_y = sv_join_decode(utils::head(core$unmatched_y, sample_n)),
     type_issues = sv_join_type_issues(x, y, by_x, by_y, x_name, y_name),
-    hints = list()
+    hints = list(),
+    x_name = x_name, y_name = y_name
   )
+  out$strict_args <- sv_join_strict_args(core, nrow(x), nrow(y), rule)
+  if (!is.null(rule)) {
+    out$rule <- rule
+    out$rule_kind <- sv_key_kind(x[[rule[[sv_rule_slots(rule$shape)[1L]]]]])
+    out$rule_dropped_x <- rule_dropped_x
+    out$rule_dropped_y <- rule_dropped_y
+  }
 
   # Fixes that would match more rows, each measured on its own against the raw keys.
   if (core$matched_x < nrow(x) || core$matched_y < nrow(y)) {
@@ -72,9 +136,14 @@ sv_join_diagnostics <- function(x, y, by, sample_n = 5L, x_name = "x", y_name = 
       zeros = list(label = "dropping leading zeros", fn = function(v) sub("^0+(?=[0-9])", "", v, perl = TRUE))
     )
     for (nm in names(fixes)) {
-      fx <- sv_join_keys(x[by_x], fixes[[nm]]$fn)
-      fy <- sv_join_keys(y[by_y], fixes[[nm]]$fn)
-      alt <- sv_join_counts(fx, fy)
+      if (is.null(rule)) {
+        fx <- sv_join_keys(x[by_x], fixes[[nm]]$fn)
+        fy <- sv_join_keys(y[by_y], fixes[[nm]]$fn)
+        alt <- sv_join_counts(fx, fy)
+      } else {
+        alt_pairs <- sv_join_rule_pairs(x, y, by_x, by_y, rule, fn = fixes[[nm]]$fn)
+        alt <- list(matched_x = length(unique(alt_pairs$.rx)), matched_y = length(unique(alt_pairs$.ry)))
+      }
       extra_x <- alt$matched_x - core$matched_x
       extra_y <- alt$matched_y - core$matched_y
       if (extra_x > 0 || extra_y > 0) {
@@ -92,22 +161,7 @@ sv_join_diagnostics <- function(x, y, by, sample_n = 5L, x_name = "x", y_name = 
 
 #' @export
 print.sv_join_diagnostics <- function(x, ...) {
-  by <- ifelse(x$by$x == x$by$y, x$by$x, paste0(x$by$x, " = ", x$by$y))
-  pct <- function(p) sprintf("%.1f%%", 100 * p)
-  cat("<sv_join_diagnostics> by ", paste(by, collapse = ", "), "\n", sep = "")
-  cat(sprintf("  relationship: %s\n", x$relationship))
-  cat(sprintf("  x rows matched: %s of %s (%s)\n", fmt_n(x$matched_x), fmt_n(x$n_x), pct(x$match_rate_x)))
-  cat(sprintf("  y rows matched: %s of %s (%s)\n", fmt_n(x$matched_y), fmt_n(x$n_y), pct(x$match_rate_y)))
-  cat("  rows after join:", paste(sprintf("%s %s", sub("_join$", "", names(x$rows)),
-                                           vapply(x$rows, fmt_n, character(1))), collapse = " | "), "\n")
-  if (length(x$unmatched_x)) cat("  unmatched in x:", paste(x$unmatched_x, collapse = "; "), "\n")
-  if (length(x$unmatched_y)) cat("  unmatched in y:", paste(x$unmatched_y, collapse = "; "), "\n")
-  for (h in x$hints) {
-    gain <- c(if (h$extra_x > 0) paste(fmt_n(h$extra_x), "more x rows"),
-              if (h$extra_y > 0) paste(fmt_n(h$extra_y), "more y rows"))
-    cat(sprintf("  hint: %s would match %s\n", h$label, paste(gain, collapse = " and ")))
-  }
-  for (w in c(x$type_issues, x$warnings)) cat("  ! ", w, "\n", sep = "")
+  cat(sv_say_join(x, x$x_name %||% "x", x$y_name %||% "y"), sep = "\n")
   invisible(x)
 }
 
@@ -156,40 +210,56 @@ sv_join_counts <- function(kx, ky) {
   hit <- !is.na(in_y)
   cy_for_x <- integer(length(ux))
   cy_for_x[hit] <- cy[in_y[hit]]
-  inner <- sum(as.numeric(cx[hit]) * cy_for_x[hit])
-  matched_x <- sum(cx[hit])
   hit_y <- uy %in% ux
-  matched_y <- sum(cy[hit_y])
-  many_x <- any(cx[hit] > 1)
-  many_y <- any(cy_for_x[hit] > 1)
-  relationship <- if (!any(hit)) {
+  core <- sv_join_counts_from(
+    list(
+      distinct_x = length(ux), distinct_y = length(uy), distinct_matched = sum(hit),
+      matched_x = sum(cx[hit]), matched_y = sum(cy[hit_y]),
+      dup_keys_x = sum(cx > 1), dup_keys_y = sum(cy > 1),
+      many_x = any(cx[hit] > 1), many_y = any(cy_for_x[hit] > 1),
+      inner = sum(as.numeric(cx[hit]) * cy_for_x[hit])
+    ),
+    n_x = length(kx), n_y = length(ky)
+  )
+  core$unmatched_x <- ux[!hit]
+  core$unmatched_y <- uy[!hit_y]
+  core
+}
+
+# The join arithmetic, from a few scalars. Shared by the in-memory check (which
+# gets them from per-key counts in R) and the lazy check (which gets them from
+# one SQL aggregate), so both give the same numbers.
+#   distinct_x/y      distinct keys in each table
+#   distinct_matched  distinct keys present in both
+#   matched_x/y       rows whose key is in the other table
+#   dup_keys_x/y      keys that occur more than once
+#   many_x/y          some matched key repeats in x / in y
+#   inner             rows an inner join returns
+sv_join_counts_from <- function(s, n_x, n_y) {
+  relationship <- if (!s$distinct_matched) {
     "no matches"
-  } else if (many_x && many_y) {
+  } else if (s$many_x && s$many_y) {
     "many-to-many"
-  } else if (many_y) {
+  } else if (s$many_y) {
     "one-to-many"
-  } else if (many_x) {
+  } else if (s$many_x) {
     "many-to-one"
   } else {
     "one-to-one"
   }
-  n_x <- length(kx)
-  n_y <- length(ky)
   list(
-    distinct_x = length(ux), distinct_y = length(uy), distinct_matched = sum(hit),
-    matched_x = matched_x, matched_y = matched_y,
-    dup_keys_x = sum(cx > 1), dup_keys_y = sum(cy > 1),
+    distinct_x = s$distinct_x, distinct_y = s$distinct_y, distinct_matched = s$distinct_matched,
+    matched_x = s$matched_x, matched_y = s$matched_y,
+    dup_keys_x = s$dup_keys_x, dup_keys_y = s$dup_keys_y,
     relationship = relationship,
     rows = list(
-      left_join = inner + (n_x - matched_x),
-      inner_join = inner,
-      full_join = inner + (n_x - matched_x) + (n_y - matched_y),
-      right_join = inner + (n_y - matched_y),
-      semi_join = matched_x,
-      anti_join = n_x - matched_x
-    ),
-    unmatched_x = ux[!hit],
-    unmatched_y = uy[!hit_y]
+      left_join = s$inner + (n_x - s$matched_x),
+      inner_join = s$inner,
+      full_join = s$inner + (n_x - s$matched_x) + (n_y - s$matched_y),
+      right_join = s$inner + (n_y - s$matched_y),
+      semi_join = s$matched_x,
+      anti_join = n_x - s$matched_x
+    )
   )
 }
 
@@ -232,10 +302,13 @@ sv_join_warnings <- function(d, x_name, y_name) {
     w <- c(w, sprintf("Only %.0f%% of %s rows have a match in %s.", 100 * d$match_rate_x, x_name, y_name))
   }
   if (d$na_x || d$na_y) {
-    w <- c(w, sprintf(
-      "Missing keys (%s in %s, %s in %s): dplyr matches NA to NA by default (na_matches = \"na\").",
-      fmt_n(d$na_x), x_name, fmt_n(d$na_y), y_name
-    ))
+    how <- if (is.null(d$rule)) {
+      "dplyr matches NA to NA by default (na_matches = \"na\")."
+    } else {
+      "with a date rule they match nothing (na_matches = \"never\")."
+    }
+    w <- c(w, sprintf("Missing keys (%s in %s, %s in %s): %s",
+                      fmt_n(d$na_x), x_name, fmt_n(d$na_y), y_name, how))
   }
   w
 }
@@ -248,5 +321,8 @@ sv_join_diagnostics_json <- function(d) {
   d$unmatched_y <- as.list(d$unmatched_y)
   d$type_issues <- as.list(d$type_issues)
   d$warnings <- as.list(d$warnings)
+  # a nearest match has no right/full row count
+  d$rows <- d$rows[!vapply(d$rows, is.na, logical(1))]
+  d$strict_args <- if (length(d$strict_args)) d$strict_args else structure(list(), names = character(0))
   d
 }

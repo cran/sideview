@@ -713,3 +713,72 @@ test_that("sv_code_recode case_when handles NA sources, multi-value targets and 
   # The legacy case_match() method is still available on request.
   expect_match(sv_code_recode("df", "sex", c(m = "Male"), method = "case_match"), "dplyr::case_match(", fixed = TRUE)
 })
+
+test_that("a lazy recode closes with a TRUE arm, not .default, and runs on arrow and duckdb", {
+  code <- sv_code_recode("t", "sex", c(f = "F"), default = "sex", lazy = TRUE)
+  expect_match(code, "TRUE ~ sex", fixed = TRUE)
+  expect_false(grepl(".default", code, fixed = TRUE))
+  expect_silent(parse(text = code))
+  # unchanged for data frames
+  expect_match(sv_code_recode("t", "sex", c(f = "F"), default = "sex"), ".default = sex", fixed = TRUE)
+  expect_identical(sv_code_recode("t", "sex", c(f = "F"), default = "sex"),
+                   sv_code_recode("t", "sex", c(f = "F"), default = "sex", lazy = FALSE))
+})
+
+test_that("sv_auto_clean_rules(lazy = TRUE) writes one collect() and runs on arrow and duckdb", {
+  skip_if_not_installed("duckdb")
+  skip_if_not_installed("DBI")
+  skip_if_not_installed("dbplyr")
+  skip_if_not_installed("arrow")
+  skip_if_not_installed("withr")
+  disc <- sv_detect_discrepancies(c("male", "Female", " Done "), c("Male", "Female", "Done"))
+  expect_false(is.null(disc))
+  frame <- data.frame(sex = c("male", "Female", "Male", NA, " Done "), n = 1:5, stringsAsFactors = FALSE)
+  want <- eval(parse(text = sv_auto_clean_rules(disc, df_name = "vv", col = "sex")), list(vv = frame))
+
+  con <- DBI::dbConnect(duckdb::duckdb())
+  withr::defer(DBI::dbDisconnect(con, shutdown = TRUE))
+  DBI::dbWriteTable(con, "vv", frame)
+  for (ref in c('dplyr::tbl(con, "vv")', "vv")) {
+    env <- new.env(parent = globalenv())
+    env$con <- con
+    env$`%>%` <- dplyr::`%>%`
+    if (ref == "vv") env$vv <- arrow::arrow_table(frame)
+    for (pipe in c(TRUE, FALSE)) {
+      code <- sv_auto_clean_rules(disc, df_name = ref, col = "sex", pipe = pipe, lazy = TRUE,
+                                    df_is_code = ref != "vv")
+      expect_silent(parse(text = code))
+      expect_equal(lengths(regmatches(code, gregexpr("collect(", code, fixed = TRUE))), 1L)
+      expect_false(grepl(".default", code, fixed = TRUE))
+      got <- as.data.frame(eval(parse(text = code), envir = env))
+      expect_equal(got$sex, want$sex, info = paste(ref, pipe))
+      expect_equal(got$n, want$n, info = paste(ref, pipe))
+    }
+  }
+  # data frames: still no collect()
+  expect_false(grepl("collect", sv_auto_clean_rules(disc, df_name = "vv", col = "sex"), fixed = TRUE))
+  expect_false(grepl("collect", sv_auto_clean_rules(disc, df_name = "vv", col = "sex", lazy = FALSE), fixed = TRUE))
+  # a bare name or no name still works
+  expect_match(sv_auto_clean_rules(disc, df_name = NULL, col = "sex", lazy = TRUE), "dplyr::collect()", fixed = TRUE)
+})
+
+test_that("sv_detect_discrepancies returns an sv_discrepancies list that prints as sentences", {
+  d <- sv_detect_discrepancies(c("Male", "Female", "Mle", "Unknown", NA), c("Male", "Female", "Other", NA))
+  expect_s3_class(d, "sv_discrepancies")
+  expect_true(is.list(unclass(d)))
+  expect_output(print(d), "values match exactly.")
+  expect_identical(capture.output(print(d)),
+                   c("2 values match exactly.",
+                     "1 value nearly matches.",
+                     "2 values are only in x, for example Mle and Unknown.",
+                     "1 value is only in y, for example Other.",
+                     "Match rate 50.0 percent."))
+  one <- sv_detect_discrepancies(c("a", "b"), c("a", "b"))
+  expect_identical(capture.output(print(one))[1:3],
+                   c("2 values match exactly.", "0 values nearly match.", "0 values are only in x."))
+  many <- sv_detect_discrepancies(paste0("v", 1:6), "zzzzzzzz", max_distance = 0)
+  expect_identical(capture.output(print(many))[3], "6 values are only in x, for example v1, v2, v3, and 3 more.")
+  expect_identical(capture.output(print(sv_detect_discrepancies(character(0), character(0)))),
+                   c("0 values match exactly.", "0 values nearly match.", "0 values are only in x.",
+                     "0 values are only in y."))
+})

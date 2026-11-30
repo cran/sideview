@@ -1,6 +1,6 @@
 Package: sideview
 Title: Explore and Join Many Tables on a Zoomable Canvas
-Version: 0.3.0
+Version: 0.12.0
 Authors@R: c(
     person("Yee How", "Lau", email = "lauyeehow1986@gmail.com", role = c("aut", "cre", "cph"))
   )
@@ -19,15 +19,18 @@ BugReports: https://github.com/lauyeehow1986-hub/sideview/issues
 License: MIT + file LICENSE
 Encoding: UTF-8
 RoxygenNote: 7.3.3
-Imports: shiny, htmltools, htmlwidgets, dplyr, httr2, jsonlite, later,
-        rstudioapi
-Suggests: testthat (>= 3.0.0), shinytest2, arrow, duckdb, DBI, gt,
-        flextable, knitr, rmarkdown, writexl, withr, bslib, dbplyr,
-        callr, chromote, httpuv, pkgload
+Depends: R (>= 4.1.0)
+Imports: shiny, htmltools, htmlwidgets, dplyr (>= 1.1.0), rlang, httr2,
+        jsonlite, later, rstudioapi
+Suggests: testthat (>= 3.0.0), shinytest2, admiral (>= 1.1.0), arrow,
+        bit64, haven, datasetjson, duckdb, DBI, gt, flextable, knitr,
+        rmarkdown, writexl, withr, bslib, dbplyr, stringr, callr,
+        chromote, httpuv, pkgload, lubridate, tidyr, metatools (>=
+        0.3.0)
 Config/testthat/edition: 3
 NeedsCompilation: no
-Packaged: 2026-10-25 02:42:06 UTC; lauye
+Packaged: 2026-11-30 13:02:33 UTC; lauye
 Author: Yee How Lau [aut, cre, cph]
 Maintainer: Yee How Lau <lauyeehow1986@gmail.com>
 Repository: CRAN
-Date/Publication: 2026-11-08 17:40:02 UTC
+Date/Publication: 2026-11-30 13:30:02 UTC

@@ -28,7 +28,7 @@ find_sideview_www <- function() {
 #' @param files Asset file names.
 #' @return A version string such as `"0.2.0.1234567"`.
 #' @noRd
-sv_asset_version <- function(www_dir, files = c("sideview.js", "sideview.css", "sv-panzoom.js", "sv-pipeline.js")) {
+sv_asset_version <- function(www_dir, files = c("sideview.js", "sideview.css", "sv-panzoom.js", "sv-pipeline.js", "sv-listview.js", "sv-access.js")) {
   pkg <- tryCatch(as.character(utils::packageVersion("sideview")), error = function(e) "0.0.0")
   paths <- file.path(www_dir, files)
   paths <- paths[file.exists(paths)]
@@ -52,7 +52,7 @@ sideview_html_dependency <- function(www_dir = find_sideview_www()) {
     version = sv_asset_version(www_dir),
     src = c(file = www_dir),
     stylesheet = "sideview.css",
-    script = c("sv-panzoom.js", "sv-pipeline.js", "sideview.js")
+    script = c("sv-panzoom.js", "sv-pipeline.js", "sv-listview.js", "sv-access.js", "sideview.js")
   )
 }
 
@@ -190,6 +190,9 @@ render_col_profiling <- function(col_vals) {
   )
 }
 
+# A row count as plain digits: 200000 must not become "2e+05" (the browser would read 2).
+plain_count <- function(n) format(n, scientific = FALSE, trim = TRUE)
+
 #' Render a Single Card to Shiny HTML Tags
 #'
 #' @param card A `sideview_card` object.
@@ -205,11 +208,31 @@ render_card_tag <- function(card, index = 1L) {
   initial_y <- if (!is.null(card$y)) card$y else 60 + ((index - 1) %% 2) * 50
   
   dims_text <- if (!is.null(card$dims) && length(card$dims) >= 2) {
-    paste0(card$dims[1], " \u00d7 ", card$dims[2])
+    # thousands separators, never scientific: 200000 rows reads "200,000", not "2e+05"
+    paste0(fmt_n(card$dims[1]), " \u00d7 ", fmt_n(card$dims[2]))
   } else {
     ""
   }
+
+  # A lazy card whose whole table the server can reach is "full"; otherwise the
+  # rows on the canvas are a preview of a larger table.
+  is_lazy <- isTRUE(card$is_lazy)
+  full <- sv_card_is_lazy(card)
+  n_preview <- if (is.data.frame(card$data)) nrow(card$data) else NA_integer_
+  n_table <- if (length(card$dims) >= 1L && !is.na(card$dims[1])) card$dims[1] else n_preview
+  preview_only <- is_lazy && !full
+  badge_title <- NULL
+  if (preview_only && !is.na(n_preview) && n_table > n_preview) {
+    dims_text <- sprintf("First %s of %s rows", fmt_n(n_preview), fmt_n(n_table))
+    if (!sv_has_duckdb()) badge_title <- "Install duckdb to check the whole table"
+  }
   
+  # variable labels (a "label" attribute), once: header titles and the engine's data-col-labels
+  col_labels <- if (is.data.frame(card$data)) {
+    Filter(function(l) is.character(l) && length(l) == 1L && !is.na(l),
+           lapply(card$data, function(x) attr(x, "label", exact = TRUE)))
+  } else list()
+
   # Header
   header_tag <- htmltools::tags$div(
     class = "sideview-card-header",
@@ -217,7 +240,7 @@ render_card_tag <- function(card, index = 1L) {
       class = "sideview-card-title-group",
       htmltools::tags$span(class = "sideview-card-title", card_name),
       htmltools::tags$span(class = "sideview-badge sideview-badge-type", card_type),
-      if (nzchar(dims_text)) htmltools::tags$span(class = "sideview-badge", dims_text)
+      if (nzchar(dims_text)) htmltools::tags$span(class = "sideview-badge sideview-badge-dims", title = badge_title, dims_text)
     ),
     htmltools::tags$div(
       class = "sideview-card-actions",
@@ -261,7 +284,7 @@ render_card_tag <- function(card, index = 1L) {
       htmltools::tags$th(
         `data-col-name` = col,
         `data-col-type` = if (is.numeric(col_vals)) "numeric" else if (nzchar(c_type) && !is.na(c_type)) c_type else NULL,
-        title = if (nzchar(c_type)) sprintf("%s (%s)", col, c_type) else col,
+        title = if (!is.null(col_labels[[col]])) col_labels[[col]] else if (nzchar(c_type)) sprintf("%s (%s)", col, c_type) else col,
         htmltools::tags$div(
           class = "col-header-wrap",
           htmltools::tags$div(
@@ -330,7 +353,22 @@ render_card_tag <- function(card, index = 1L) {
     id = card_id,
     `data-card-id` = card_id,
     `data-card-name` = card_name,
-    `data-total-rows` = if (is.data.frame(card$data)) nrow(card$data) else NULL,
+    `data-total-rows` = if (full && !is.na(n_table)) plain_count(n_table) else if (is.data.frame(card$data)) plain_count(nrow(card$data)) else NULL,
+    `data-table-rows` = if (!is.na(n_table)) plain_count(n_table) else NULL,
+    `data-lazy` = if (is_lazy) card$lazy_source else NULL,
+    # the rows R holds for a lazy card: checks that run on them say so (discrepancy, Auto Map)
+    `data-preview-rows` = if (is_lazy && !is.na(n_preview)) plain_count(n_preview) else NULL,
+    `data-code-ref` = card$code_ref,
+    # a derived card (the rows behind a check count): the engine keeps it with the step that writes it
+    `data-derived` = if (!is.null(card$derived)) "true" else NULL,
+    # CDISC tag and variable labels for the engine (badge, header titles, inspector); JSON text
+    `data-cdisc` = if (!is.null(card$cdisc)) {
+      as.character(jsonlite::toJSON(sv_cdisc_wire_tag(card$cdisc), auto_unbox = TRUE, null = "null"))
+    },
+    `data-col-labels` = if (length(col_labels)) {
+      as.character(jsonlite::toJSON(col_labels, auto_unbox = TRUE))
+    },
+    `data-rows-basis` = if (!is.data.frame(card$data)) NULL else if (preview_only) "preview" else "full",
     # No saved position: the engine flows these cards into a grid on load.
     `data-auto-place` = if (is.null(card$x) && is.null(card$y)) "true" else NULL,
     style = sprintf("left: %dpx; top: %dpx;", as.integer(initial_x), as.integer(initial_y)),
@@ -352,39 +390,37 @@ render_card_tag <- function(card, index = 1L) {
 #' @param theme `"auto"`, `"light"`, `"dark"`, an [sv_theme()] or a
 #'   `bslib::bs_theme()`. See [sv_theme()].
 #' @param state Optional saved workspace to restore on load (see [sideview()]).
+#' @param code_style `"dplyr"` (default) or `"pharmaverse"`: the starting style of the
+#'   generated code (see [sideview()]).
+#'   A workspace state, with or without a recorded style, sets the style, and one without a style loads as `"dplyr"`: `code_style` is only the starting style when no `state` is applied.
+#'
+#' @param view Starting view: `"canvas"` (default) or `"list"` (see [sideview()]).
+#' @param access `TRUE` starts with the Accessible canvas switch on (default
+#'   `getOption("sideview.access", FALSE)`); the switch in the `?` list is remembered in
+#'   the browser and wins.
 #'
 #' @return A `shiny.tag.list` UI definition.
 #' @export
 sideview_ui <- function(cards = list(), title = "Sideview Canvas", gadget = FALSE, theme = "auto",
-                        state = NULL) {
-  # Normalize input into a list of sideview_cards
-  if (is.null(cards)) {
-    card_list <- list()
-  } else if (inherits(cards, "sideview_card") || is.data.frame(cards) ||
-             inherits(cards, c("gt_tbl", "flextable", "table"))) {
-    card_list <- list(cards)
-  } else if (is.list(cards)) {
-    card_list <- cards
-  } else {
-    card_list <- list(cards)
-  }
-  
-  normalized_cards <- list()
-  for (i in seq_along(card_list)) {
-    c_item <- card_list[[i]]
-    if (inherits(c_item, "sideview_card")) {
-      normalized_cards[[length(normalized_cards) + 1]] <- c_item
-    } else {
-      nm <- names(card_list)[i]
-      if (is.null(nm) || !nzchar(nm)) {
-        nm <- paste0("Table_", i)
-      }
-      norm <- tryCatch(sv_normalize(c_item, name = nm), error = function(e) NULL)
-      if (!is.null(norm)) {
-        normalized_cards[[length(normalized_cards) + 1]] <- norm
-      }
-    }
-  }
+                        state = NULL, view = getOption("sideview.view", "canvas"),
+                        access = getOption("sideview.access", FALSE),
+                        code_style = c("dplyr", "pharmaverse")) {
+  view <- sv_check_view(view)
+  access <- sv_check_access(access)
+  code_style <- match.arg(code_style)
+  sv_ui_build(cards = cards, title = title, gadget = gadget, theme = theme, state = state, view = view,
+              access = access, code_style = code_style)
+}
+
+# The chrome (toolbar, canvas, drawer, AI bar) behind sideview_ui() and sideviewUI().
+# `ns` (a module's full input prefix, e.g. "review-") switches to embedded mode: no cards,
+# no page-level rules, no buttons that run code, `data-sv-ns` and a per-container init script.
+sv_ui_build <- function(cards = list(), title = "Sideview Canvas", gadget = FALSE, theme = "auto",
+                        state = NULL, ns = NULL, height = NULL, view = "canvas",
+                        access = getOption("sideview.access", FALSE), code_style = "dplyr") {
+  access <- sv_check_access(access)
+  module <- !is.null(ns)
+  normalized_cards <- if (module) list() else sv_normalize_cards(cards)
   
   # Render all card tags
   rendered_cards <- lapply(seq_along(normalized_cards), function(idx) {
@@ -394,8 +430,8 @@ sideview_ui <- function(cards = list(), title = "Sideview Canvas", gadget = FALS
   # Toolbar
   toolbar_tag <- htmltools::tags$div(
     class = "sideview-toolbar",
-    htmltools::tags$span(class = "sideview-brand", title),
-    htmltools::tags$span(class = "sideview-toolbar-divider"),
+    if (!is.null(title)) htmltools::tags$span(class = "sideview-brand", title),
+    if (!is.null(title)) htmltools::tags$span(class = "sideview-toolbar-divider"),
     htmltools::tags$button(class = "sideview-btn", `data-action` = "zoom-in", title = "Zoom in (+)", `aria-label` = "Zoom in", "+"),
     htmltools::tags$button(class = "sideview-btn", `data-action` = "zoom-out", title = "Zoom out (-)", `aria-label` = "Zoom out", "-"),
     htmltools::tags$button(class = "sideview-btn", `data-action` = "zoom-reset", title = "Reset view to 100% (0)", `aria-label` = "Reset zoom", "100%"),
@@ -403,6 +439,7 @@ sideview_ui <- function(cards = list(), title = "Sideview Canvas", gadget = FALS
     htmltools::tags$button(class = "sideview-btn", `data-action` = "arrange-cards", title = "Arrange cards in a grid", "Arrange"),
     htmltools::tags$span(class = "sideview-toolbar-divider"),
     htmltools::tags$button(class = "sideview-btn active", `data-action` = "toggle-snap", title = "Snap to Edge", "Snap"),
+    htmltools::tags$button(class = "sideview-btn", `data-action` = "suggest-mappings", title = "Suggest Mappings across tables", "Auto Map"),
     htmltools::tags$button(class = "sideview-btn", `data-action` = "toggle-drawer", title = "Show or hide the drawer (D)", "Drawer"),
     htmltools::tags$button(class = "sideview-btn", `data-action` = "toggle-fullscreen", title = "Toggle Fullscreen Canvas", `aria-label` = "Toggle fullscreen canvas", sv_icon_slot("fullscreen"), " ", htmltools::tags$span(class = "sideview-btn-label", "Fullscreen")),
     if (isTRUE(gadget)) htmltools::tagList(
@@ -512,12 +549,10 @@ sideview_ui <- function(cards = list(), title = "Sideview Canvas", gadget = FALS
           class = "sideview-chat-input-wrap",
           htmltools::tags$input(
             type = "text",
-            id = "sideview-chat-input",
             class = "sideview-chat-input",
             placeholder = "Ask Copilot... (e.g. filter rows where age > 30)"
           ),
           htmltools::tags$button(
-            id = "sideview-chat-send",
             class = "sideview-btn sideview-btn-primary sideview-chat-send",
             "Send"
           )
@@ -526,10 +561,12 @@ sideview_ui <- function(cards = list(), title = "Sideview Canvas", gadget = FALS
     ),
     htmltools::tags$div(
       class = "sideview-drawer-actions",
+      if (!module) htmltools::tagList(
       htmltools::tags$button(class = "sideview-btn sideview-btn-primary", `data-action` = "inject-script", `data-r-only` = NA, title = "Insert code into active RStudio script", "Insert Script"),
       htmltools::tags$button(class = "sideview-btn", `data-action` = "send-console-exit", `data-r-only` = NA, title = "Send code to RStudio console and exit gadget to execute immediately", "Run & Exit"),
       htmltools::tags$button(class = "sideview-btn", `data-action` = "eval-env", `data-r-only` = NA, title = "Execute code immediately in active R session environment", "Run in R"),
-      htmltools::tags$button(class = "sideview-btn", `data-action` = "send-console", `data-r-only` = NA, title = "Queue code to RStudio console (executes when gadget closes)", "Run Console"),
+      htmltools::tags$button(class = "sideview-btn", `data-action` = "send-console", `data-r-only` = NA, title = "Queue code to RStudio console (executes when gadget closes)", "Run Console")
+      ),
       htmltools::tags$button(class = "sideview-btn", `data-action` = "copy-code", "Copy"),
       htmltools::tags$button(class = "sideview-btn sideview-btn-danger", `data-action` = "clear-operation", title = "Clear current operations, connector lines, and generated code", "Clear"),
       htmltools::tags$label(
@@ -550,7 +587,25 @@ sideview_ui <- function(cards = list(), title = "Sideview Canvas", gadget = FALS
   )
   
   # Client bootstrap script
-  init_script <- htmltools::tags$script(htmltools::HTML("
+  init_script <- if (module) {
+    ns_js <- gsub("</", "<\\/", jsonlite::toJSON(ns, auto_unbox = TRUE), fixed = TRUE)
+    htmltools::tags$script(htmltools::HTML(paste0("
+    (function() {
+      var ns = ", ns_js, ";
+      function start() {
+        var el = document.querySelector('[data-sv-ns=\"' + CSS.escape(ns) + '\"]');
+        if (el && !el._sideviewInstance && typeof initSideview === 'function') {
+          initSideview(el, { mode: 'embedded', ns: ns });
+        }
+      }
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', start);
+      } else {
+        start();
+      }
+    })();
+  ")))
+  } else htmltools::tags$script(htmltools::HTML("
     (function() {
       function start() {
         if (typeof initSideview === 'function') {
@@ -578,11 +633,25 @@ sideview_ui <- function(cards = list(), title = "Sideview Canvas", gadget = FALS
   # Complete container
   theme <- sv_resolve_theme(theme)
   container_tag <- htmltools::tags$div(
-    class = paste0("sideview-container sv-standalone sv-theme-", theme$mode),
+    class = paste0("sideview-container ", if (!module) "sv-standalone ", "sv-theme-", theme$mode),
     `data-sv-theme` = theme$mode,
+    `data-sv-ns` = ns,
+    `data-sv-view` = view,
+    # the starting style of the generated code; a saved state or sideview_code_style overrides it
+    `data-sv-code-style` = code_style,
+    # access = TRUE (or option sideview.access): the Accessible canvas switch starts on
+    `data-sv-access` = if (access) "true" else NULL,
+    # option(sideview.shortcuts = FALSE): single-key shortcuts start off (a stored choice wins)
+    `data-sv-shortcuts` = if (isFALSE(getOption("sideview.shortcuts", TRUE))) "false" else NULL,
     # Save/Open use RStudio's file dialog through R when there is one.
     `data-sv-file-dialog` = if (isTRUE(gadget) && sv_has_file_dialog()) "r" else NULL,
-    style = sv_theme_style(theme),
+    # the gadget has an LLM behind its Copilot; a module says so with llm_fn (sideview_llm)
+    `data-sv-llm` = if (isTRUE(gadget)) "true" else NULL,
+    style = if (module) {
+      paste(c(sv_theme_style(theme), sprintf("height: %s; position: relative", shiny::validateCssUnit(height))), collapse = "; ")
+    } else {
+      sv_theme_style(theme)
+    },
     state_tag,
     canvas_tag,
     htmltools::tags$div(class = "sideview-topbar", toolbar_tag, palette_tag),
@@ -616,3 +685,16 @@ sv_drawer_tabs <- c(
   discrepancy = "Discrepancy",
   chat = "Copilot"
 )
+
+# Validates a `view` argument: one of "canvas" / "list" (match.arg would let a length-2
+# vector equal to the choices through as "canvas").
+sv_check_view <- function(view) {
+  if (length(view) != 1L) stop("'view' must be of length 1", call. = FALSE)
+  match.arg(view, c("canvas", "list"))
+}
+
+# Validates an `access` argument: a single TRUE or FALSE.
+sv_check_access <- function(x) {
+  if (!is.logical(x) || length(x) != 1L || is.na(x)) stop("`access` must be TRUE or FALSE.", call. = FALSE)
+  x
+}

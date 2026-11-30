@@ -54,7 +54,7 @@ test_that("sideview_ui returns shiny.tag.list with proper dependencies and struc
   
   sv_dep <- deps[[which(dep_names == "sideview-core")[1]]]
   expect_equal(sv_dep$stylesheet, "sideview.css")
-  expect_equal(sv_dep$script, c("sv-panzoom.js", "sv-pipeline.js", "sideview.js"))
+  expect_equal(sv_dep$script, c("sv-panzoom.js", "sv-pipeline.js", "sv-listview.js", "sv-access.js", "sideview.js"))
   
   # Render UI to character to verify required DOM elements
   html_rendered <- as.character(ui)
@@ -778,3 +778,485 @@ test_that("sideview toolbar renders Fullscreen button and accepts shorthand view
 
 
 
+
+# ---- lazy (duckdb / arrow) cards in the gadget server -------------------------------
+
+lazy_server_fixture <- function(env = parent.frame()) {
+  skip_if_not_installed("duckdb")
+  skip_if_not_installed("dbplyr")
+  skip_if_not_installed("DBI")
+  df <- data.frame(id = 1:1000, grp = rep(c("a", "b", "c", "d"), 250), stringsAsFactors = FALSE)
+  other <- data.frame(id = seq(1L, 1000L, by = 2L), score = 500:1)
+  con <- DBI::dbConnect(duckdb::duckdb())
+  withr::defer(suppressWarnings(try(DBI::dbDisconnect(con, shutdown = TRUE), silent = TRUE)), envir = env)
+  DBI::dbWriteTable(con, "v", df)
+  DBI::dbWriteTable(con, "w", other)
+  list(
+    df = df, con = con,
+    v = sv_normalize(dplyr::tbl(con, "v"), name = "v"),
+    w = sv_normalize(dplyr::tbl(con, "w"), name = "w")
+  )
+}
+
+msgs_of <- function(session, type) {
+  Filter(function(m) identical(m$type, type), session$userData$custom_messages)
+}
+
+test_that("rows request uses the whole lazy table", {
+  fx <- lazy_server_fixture()
+  shiny::testServer(sideview_server(list(fx$v)), {
+    session$setInputs(sideview_rows_request = list(
+      card_id = fx$v$id, version = 1, offset = 0, limit = 10,
+      sort = list(col = "id", dir = "desc")
+    ))
+    m <- msgs_of(session, "sideview_rows")
+    expect_length(m, 1)
+    expect_equal(m[[1]]$message$total, 1000)
+    expect_identical(m[[1]]$message$columns$id[1], "1000")   # the true max, not the preview's 50
+    expect_length(msgs_of(session, "sideview_toast"), 0)
+  })
+})
+
+test_that("join and profile requests use the whole table", {
+  fx <- lazy_server_fixture()
+  shiny::testServer(sideview_server(list(fx$v, fx$w)), {
+    session$setInputs(join_diagnostics_request = list(
+      id = "j1", left = "v", right = "w",
+      by = list(list(left = "id", right = "id"))
+    ))
+    m <- msgs_of(session, "sideview_join_diagnostics")
+    expect_length(m, 1)
+    expect_identical(m[[1]]$message$id, "j1")
+    expect_equal(m[[1]]$message$n_x, 1000)
+    expect_equal(m[[1]]$message$n_y, 500)
+    expect_equal(m[[1]]$message$matched_x, 500)
+
+    session$setInputs(column_profile_request = list(id = "p1", table = "v", column = "id"))
+    p <- msgs_of(session, "sideview_column_profile")
+    expect_length(p, 1)
+    expect_equal(p[[1]]$message$n, 1000)
+    expect_equal(p[[1]]$message$stats$max, 1000)
+    expect_length(msgs_of(session, "sideview_toast"), 0)
+  })
+})
+
+test_that("codebook export profiles lazy tables in full", {
+  fx <- lazy_server_fixture()
+  path <- tempfile(fileext = ".csv")
+  withr::defer(unlink(path))
+  testthat::local_mocked_bindings(sv_choose_codebook_path = function() path)
+  shiny::testServer(sideview_server(list(fx$v)), {
+    session$setInputs(codebook_export = 1)
+    m <- msgs_of(session, "sideview_codebook_saved")
+    expect_length(m, 1)
+    expect_null(m[[1]]$message$error)
+    cb <- utils::read.csv(path, stringsAsFactors = FALSE)
+    expect_equal(cb$n, c(1000, 1000))
+    expect_equal(cb$rows_profiled, c(1000, 1000))
+    # the codebook leaves the session's connection open
+    session$setInputs(sideview_rows_request = list(card_id = fx$v$id, version = 1, offset = 0, limit = 5))
+    expect_equal(msgs_of(session, "sideview_rows")[[1]]$message$total, 1000)
+    # progress toasts depend on timing; a lost link must not be reported
+    lost <- Filter(function(m) grepl("Lost the link", m$message$text), msgs_of(session, "sideview_toast"))
+    expect_length(lost, 0)
+  })
+})
+
+test_that("codebook export of a preview-only lazy card reports the true size", {
+  fx <- lazy_server_fixture()
+  withr::local_options(sideview.use_duckdb = FALSE)
+  path <- tempfile(fileext = ".csv")
+  withr::defer(unlink(path))
+  testthat::local_mocked_bindings(sv_choose_codebook_path = function() path)
+  shiny::testServer(sideview_server(list(fx$v)), {
+    session$setInputs(codebook_export = 1)
+    cb <- utils::read.csv(path, stringsAsFactors = FALSE)
+    expect_equal(cb$n, c(1000, 1000))
+    expect_equal(cb$rows_profiled, c(50, 50))
+  })
+})
+
+test_that("codebook progress is sent as throttled toasts", {
+  fx <- lazy_server_fixture()
+  path <- tempfile(fileext = ".csv")
+  withr::defer(unlink(path))
+  real_codebook <- sv_codebook
+  fake <- function(..., progress = NULL, top_n = 5L, file = NULL) {
+    for (j in 1:3) progress("v", j, 3L)
+    Sys.sleep(0.3)
+    progress("v", 3L, 3L)
+    real_codebook(..., top_n = top_n)
+  }
+  testthat::local_mocked_bindings(sv_choose_codebook_path = function() path, sv_codebook = fake)
+  shiny::testServer(sideview_server(list(fx$v)), {
+    session$setInputs(codebook_export = 1)
+    t <- msgs_of(session, "sideview_toast")
+    expect_length(t, 1)   # three quick calls are swallowed, the one after 300 ms is sent
+    expect_identical(t[[1]]$message$text, "Profiling v: column 3 of 3")
+    expect_identical(t[[1]]$message$id, "codebook-progress")   # the browser updates one toast
+    expect_null(t[[1]]$message$card)
+  })
+})
+
+test_that("a closed connection falls back to the preview once", {
+  fx <- lazy_server_fixture()
+  shiny::testServer(sideview_server(list(fx$v)), {
+    DBI::dbDisconnect(fx$con, shutdown = TRUE)
+    rows <- function(v) session$setInputs(sideview_rows_request = list(
+      card_id = fx$v$id, version = v, offset = 0, limit = 10
+    ))
+    rows(1)
+    rows(2)
+    m <- msgs_of(session, "sideview_rows")
+    expect_length(m, 2)
+    expect_equal(m[[1]]$message$total, 50)
+    expect_equal(m[[2]]$message$total, 50)
+    expect_null(m[[2]]$message$error)
+    t <- msgs_of(session, "sideview_toast")
+    expect_length(t, 1)
+    expect_identical(t[[1]]$message$text, "Lost the link to v; showing the first 50 rows.")
+    expect_identical(t[[1]]$message$type, "warning")
+    # the toast names the card, so the browser can mark it preview-only
+    expect_identical(t[[1]]$message$card, fx$v$id)
+
+    # the other requests also answer from the preview, without a second toast
+    session$setInputs(column_profile_request = list(id = "p1", table = "v", column = "id"))
+    p <- msgs_of(session, "sideview_column_profile")
+    expect_equal(p[[1]]$message$n, 50)
+    expect_length(msgs_of(session, "sideview_toast"), 1)
+  })
+})
+
+test_that("a failed join falls back to the preview with one toast per card", {
+  fx <- lazy_server_fixture()
+  shiny::testServer(sideview_server(list(fx$v, fx$w)), {
+    DBI::dbDisconnect(fx$con, shutdown = TRUE)
+    session$setInputs(join_diagnostics_request = list(
+      id = "j1", left = "v", right = "w", by = list(list(left = "id", right = "id"))
+    ))
+    m <- msgs_of(session, "sideview_join_diagnostics")
+    expect_length(m, 1)
+    expect_identical(m[[1]]$message$id, "j1")
+    expect_equal(m[[1]]$message$n_x, 50)
+    expect_length(msgs_of(session, "sideview_toast"), 2)
+  })
+})
+
+test_that("a stack opens from the previews after a lost link, with one toast per card", {
+  fx <- lazy_server_fixture()
+  shiny::testServer(sideview_server(list(fx$v, fx$w)), {
+    DBI::dbDisconnect(fx$con, shutdown = TRUE)
+    # Open with no Check first: the derive request finds the lost link itself, and is not refused for it
+    session$setInputs(derive_request = list(id = "d1", op = "stack", inputs = list("v", "w"), args = list()))
+    expect_length(msgs_of(session, "sideview_derive_result"), 0)
+    add <- msgs_of(session, "sideview_card_add")
+    expect_length(add, 1)
+    expect_identical(add[[1]]$message$request_id, "d1")
+    expect_equal(add[[1]]$message$card$totalRows, 100)
+    t <- msgs_of(session, "sideview_toast")
+    expect_length(t, 2)
+    expect_true(all(grepl("^Lost the link to [vw]; showing the first 50 rows[.]$", vapply(t, function(m) m$message$text, ""))))
+    # the check after it answers from the previews too, with no new toast
+    session$setInputs(stack_check_request = list(id = "k1", tables = list("v", "w")))
+    r <- msgs_of(session, "sideview_stack_check")
+    expect_null(r[[1]]$message$error)
+    expect_equal(r[[1]]$message$n_rows, 100)
+    expect_length(msgs_of(session, "sideview_toast"), 2)
+  })
+})
+
+test_that("a request-specific error is not a lost link", {
+  fx <- lazy_server_fixture()
+  shiny::testServer(sideview_server(list(fx$v)), {
+    session$setInputs(sideview_rows_request = list(
+      card_id = fx$v$id, version = 1, offset = 0, limit = 5,
+      filter = list(col = "id", op = "bogus", val = "1")
+    ))
+    m <- msgs_of(session, "sideview_rows")
+    expect_length(m, 1)
+    expect_match(m[[1]]$message$error, "Unknown filter operator")
+    expect_length(msgs_of(session, "sideview_toast"), 0)
+    # the card is still full
+    session$setInputs(sideview_rows_request = list(card_id = fx$v$id, version = 2, offset = 0, limit = 5))
+    expect_equal(msgs_of(session, "sideview_rows")[[2]]$message$total, 1000)
+    expect_length(msgs_of(session, "sideview_toast"), 0)
+  })
+})
+
+test_that("a join with one dead card marks only that card", {
+  skip_if_not_installed("arrow")
+  fx <- lazy_server_fixture()
+  con2 <- DBI::dbConnect(duckdb::duckdb())
+  withr::defer(suppressWarnings(try(DBI::dbDisconnect(con2, shutdown = TRUE), silent = TRUE)))
+  DBI::dbWriteTable(con2, "z", data.frame(id = 1:200, q = 1))
+  z <- sv_normalize(dplyr::tbl(con2, "z"), name = "z")
+  a <- sv_normalize(arrow::arrow_table(fx$df), name = "a")
+  shiny::testServer(sideview_server(list(a, z)), {
+    DBI::dbDisconnect(con2, shutdown = TRUE)
+    session$setInputs(join_diagnostics_request = list(
+      id = "j1", left = "a", right = "z", by = list(list(left = "id", right = "id"))
+    ))
+    m <- msgs_of(session, "sideview_join_diagnostics")
+    expect_null(m[[1]]$message$error)
+    expect_equal(m[[1]]$message$n_x, 1000)   # the healthy card keeps its whole table
+    expect_equal(m[[1]]$message$n_y, 50)     # the dead one answers from its preview
+    t <- msgs_of(session, "sideview_toast")
+    expect_length(t, 1)
+    expect_identical(t[[1]]$message$text, "Lost the link to z; showing the first 50 rows.")
+    expect_identical(t[[1]]$message$card, z$id)   # only the dead card is named
+    session$setInputs(sideview_rows_request = list(card_id = a$id, version = 1, offset = 0, limit = 5))
+    session$setInputs(sideview_rows_request = list(card_id = z$id, version = 2, offset = 0, limit = 5))
+    r <- msgs_of(session, "sideview_rows")
+    expect_equal(r[[1]]$message$total, 1000)
+    expect_equal(r[[2]]$message$total, 50)
+    expect_length(msgs_of(session, "sideview_toast"), 1)
+  })
+})
+
+test_that("a self-join of a dead card sends one toast", {
+  fx <- lazy_server_fixture()
+  shiny::testServer(sideview_server(list(fx$v)), {
+    DBI::dbDisconnect(fx$con, shutdown = TRUE)
+    session$setInputs(join_diagnostics_request = list(
+      id = "j1", left = "v", right = "v", by = list(list(left = "id", right = "id"))
+    ))
+    expect_equal(msgs_of(session, "sideview_join_diagnostics")[[1]]$message$n_x, 50)
+    expect_length(msgs_of(session, "sideview_toast"), 1)
+  })
+})
+
+test_that("Arrow cards use the whole table", {
+  skip_if_not_installed("arrow")
+  fx <- lazy_server_fixture()
+  a <- sv_normalize(arrow::arrow_table(fx$df), name = "a")
+  b <- sv_normalize(arrow::arrow_table(data.frame(id = 1:300, k = 1)), name = "b")
+  shiny::testServer(sideview_server(list(a, b, fx$w)), {
+    session$setInputs(sideview_rows_request = list(
+      card_id = a$id, version = 1, offset = 0, limit = 5, sort = list(col = "id", dir = "desc")
+    ))
+    r <- msgs_of(session, "sideview_rows")[[1]]$message
+    expect_equal(r$total, 1000)
+    expect_identical(r$columns$id[1], "1000")
+
+    session$setInputs(column_profile_request = list(id = "p1", table = "a", column = "id"))
+    expect_equal(msgs_of(session, "sideview_column_profile")[[1]]$message$n, 1000)
+
+    # Arrow with Arrow, and Arrow with the user's own duckdb table
+    session$setInputs(join_diagnostics_request = list(
+      id = "j1", left = "a", right = "b", by = list(list(left = "id", right = "id"))
+    ))
+    session$setInputs(join_diagnostics_request = list(
+      id = "j2", left = "a", right = "w", by = list(list(left = "id", right = "id"))
+    ))
+    j <- msgs_of(session, "sideview_join_diagnostics")
+    expect_null(j[[1]]$message$error)
+    expect_equal(j[[1]]$message$n_x, 1000)
+    expect_equal(j[[1]]$message$n_y, 300)
+    expect_null(j[[2]]$message$error)
+    expect_equal(j[[2]]$message$n_y, 500)
+
+    # a bad request is not a lost link
+    session$setInputs(sideview_rows_request = list(
+      card_id = a$id, version = 2, offset = 0, limit = 5, filter = list(col = "id", op = "bogus", val = "1")
+    ))
+    expect_match(msgs_of(session, "sideview_rows")[[2]]$message$error, "Unknown filter operator")
+    expect_length(msgs_of(session, "sideview_toast"), 0)
+  })
+})
+
+test_that("the gadget inspector and codebook keep Arrow factor classes and time zones", {
+  skip_if_not_installed("arrow")
+  df <- data.frame(
+    id = 1:120,
+    f = factor(c("high", "low", "mid")[(0:119) %% 3 + 1], levels = c("low", "mid", "high")),
+    o = factor(c("b", "a", NA)[(0:119) %% 3 + 1], levels = c("b", "a"), ordered = TRUE),
+    t = as.POSIXct("2024-03-01 08:30:00", tz = "Asia/Singapore") + (0:119) * 3600,
+    stringsAsFactors = FALSE
+  )
+  a <- sv_normalize(arrow::arrow_table(df), name = "a")
+  path <- tempfile(fileext = ".csv")
+  withr::defer(unlink(path))
+  testthat::local_mocked_bindings(sv_choose_codebook_path = function() path)
+  shiny::testServer(sideview_server(list(a)), {
+    for (cn in c("f", "o", "t")) {
+      session$setInputs(column_profile_request = list(id = cn, table = "a", column = cn))
+    }
+    got <- lapply(msgs_of(session, "sideview_column_profile"), function(m) m$message)
+    names(got) <- vapply(got, function(m) m$column, "")
+    for (cn in c("f", "o", "t")) {
+      want <- sv_column_profile_json(sv_column_profile(as.data.frame(df)[[cn]]))
+      expect_identical(got[[cn]]$class, want$class, label = cn)
+      expect_identical(got[[cn]]$stats, want$stats, label = cn)
+      expect_equal(got[[cn]]$n, 120)
+    }
+    expect_identical(got$f$class, "factor")
+    expect_identical(got$o$class, "ordered")
+    expect_identical(got$t$stats$min, "2024-03-01 08:30:00")
+
+    session$setInputs(codebook_export = 1)
+    cb <- utils::read.csv(path, stringsAsFactors = FALSE)
+    want_path <- withr::local_tempfile(fileext = ".csv")
+    sv_write_codebook(sv_codebook(a = as.data.frame(df)), want_path)
+    want_cb <- utils::read.csv(want_path, stringsAsFactors = FALSE)
+    expect_identical(cb$class, want_cb$class)
+    expect_identical(cb$min, want_cb$min)
+    expect_identical(cb$max, want_cb$max)
+    expect_identical(cb$class[cb$column %in% c("f", "o")], c("factor", "ordered"))
+    expect_identical(cb$min[cb$column == "t"], "2024-03-01 08:30:00")
+  })
+})
+
+test_that("tables on different connections answer with an error and keep the link", {
+  fx <- lazy_server_fixture()
+  con2 <- DBI::dbConnect(duckdb::duckdb())
+  withr::defer(DBI::dbDisconnect(con2, shutdown = TRUE))
+  DBI::dbWriteTable(con2, "z", data.frame(id = 1:10))
+  z <- sv_normalize(dplyr::tbl(con2, "z"), name = "z")
+  shiny::testServer(sideview_server(list(fx$v, z)), {
+    session$setInputs(join_diagnostics_request = list(
+      id = "j1", left = "v", right = "z", by = list(list(left = "id", right = "id"))
+    ))
+    m <- msgs_of(session, "sideview_join_diagnostics")
+    expect_match(m[[1]]$message$error, "different duckdb connections")
+    expect_length(msgs_of(session, "sideview_toast"), 0)
+    # the cards are still full: a rows request still sees every row
+    session$setInputs(sideview_rows_request = list(card_id = fx$v$id, version = 1, offset = 0, limit = 5))
+    expect_equal(msgs_of(session, "sideview_rows")[[1]]$message$total, 1000)
+  })
+})
+
+test_that("preview badge and attributes", {
+  fx <- lazy_server_fixture()
+  local({
+    withr::local_options(sideview.use_duckdb = FALSE)
+    html <- as.character(render_card_tag(fx$v))
+    expect_match(html, "First 50 of 1,000 rows", fixed = TRUE)
+    expect_match(html, "Install duckdb to check the whole table", fixed = TRUE)
+    expect_match(html, 'data-total-rows="50"', fixed = TRUE)
+    expect_match(html, 'data-table-rows="1000"', fixed = TRUE)
+    expect_match(html, 'data-rows-basis="preview"', fixed = TRUE)
+    expect_match(html, 'data-lazy="duckdb"', fixed = TRUE)
+  })
+  html <- as.character(render_card_tag(fx$v))
+  expect_match(html, 'data-total-rows="1000"', fixed = TRUE)
+  expect_match(html, 'data-rows-basis="full"', fixed = TRUE)
+  expect_match(html, 'data-code-ref="v"', fixed = TRUE)
+  expect_false(grepl("First 50 of", html, fixed = TRUE))
+  expect_false(grepl("Install duckdb", html, fixed = TRUE))
+
+  # a plain data frame keeps its badge and has no lazy attribute
+  plain <- as.character(render_card_tag(sv_normalize(data.frame(a = 1:3), name = "p")))
+  expect_false(grepl("data-lazy", plain, fixed = TRUE))
+  expect_match(plain, 'data-total-rows="3"', fixed = TRUE)
+  expect_match(plain, 'data-rows-basis="full"', fixed = TRUE)
+  expect_false(grepl("source", plain, fixed = TRUE))
+})
+
+test_that("row counts reach the browser as plain digits, not 2e+05", {
+  # parseInt("2e+05") is 2 in the browser: the card would never page from the server
+  card <- sv_normalize(data.frame(a = 1:5), name = "t")
+  card$dims <- c(200000, 1)
+  html <- as.character(render_card_tag(card))
+  expect_match(html, 'data-table-rows="200000"', fixed = TRUE)
+  # the badge text has thousands separators (the attributes stay plain digits)
+  expect_match(html, "200,000 × 1", fixed = TRUE)
+  expect_no_match(html, "e+05", fixed = TRUE)
+  card$dims <- c(100000, 1)
+  expect_match(as.character(render_card_tag(card)), 'data-table-rows="100000"', fixed = TRUE)
+})
+
+test_that("a card prints its row count with thousands separators", {
+  card <- sv_normalize(data.frame(a = 1:5), name = "t")
+  card$dims <- c(200000, 1)
+  out <- paste(utils::capture.output(print(card)), collapse = "\n")
+  expect_match(out, "Dims: 200,000 rows x 1 cols", fixed = TRUE)
+  expect_no_match(out, "e+05", fixed = TRUE)
+})
+
+
+test_that("auto-clean on a lazy card uses the card's code ref; a name that looks like a call is quoted", {
+  skip_if_not_installed("arrow")
+  skip_if_not_installed("duckdb")
+  skip_if_not_installed("dbplyr")
+  skip_if_not_installed("withr")
+  frame <- data.frame(id = 1:3, gender = c("male", "Female", "male"), stringsAsFactors = FALSE)
+  con <- DBI::dbConnect(duckdb::duckdb())
+  withr::defer(DBI::dbDisconnect(con, shutdown = TRUE))
+  DBI::dbWriteTable(con, "d", frame)
+  cards <- list(
+    sv_normalize(arrow::arrow_table(frame), name = "visits (2020)"),
+    sv_normalize(con, name = "d"),  # a DBI connection: the card is written as dplyr::tbl(...)
+    sv_normalize(arrow::arrow_table(frame), name = "plain")
+  )
+  disc <- sv_detect_discrepancies(c("male", "Female"), c("Male", "Female"))
+  shiny::testServer(sideview_server(cards), {
+    code_for <- function(tbl) {
+      session$setInputs(apply_auto_clean = list(discrepancy = disc, table = tbl, col = "gender",
+                                                pipe = TRUE, nonce = stats::runif(1)))
+      msgs <- Filter(function(m) m$type == "sideview_code_update", session$userData$custom_messages)
+      msgs[[length(msgs)]]$message$code
+    }
+    odd <- code_for("visits (2020)")
+    expect_true(startsWith(odd, "`visits (2020)` %>%"))
+    expect_silent(parse(text = odd))
+    expect_true(startsWith(code_for("d"), "dplyr::tbl("))
+    expect_true(startsWith(code_for("plain"), "plain %>%"))
+  })
+  # the generator on its own
+  expect_true(startsWith(sv_auto_clean_rules(disc, "visits (2020)", "gender", pipe = TRUE, lazy = TRUE),
+                         "`visits (2020)` %>%"))
+  expect_true(startsWith(sv_auto_clean_rules(disc, "dplyr::tbl(con, \"d\")", "gender", pipe = TRUE,
+                                             lazy = TRUE, df_is_code = TRUE),
+                         "dplyr::tbl(con, \"d\") %>%"))
+})
+
+test_that("the gadget toolbar offers every action of the widget toolbar, plus Auto Map", {
+  # The gadget renders its toolbar in R (sideview_ui); the widget builds it in sideview.js.
+  # Auto Map asks R for suggestions, so only the gadget offers it.
+  js <- readLines(system.file("www", "sideview.js", package = "sideview"), warn = FALSE)
+  start <- grep("toolbar.innerHTML = [", js, fixed = TRUE)[1]
+  end <- start + grep("].join('')", js[start:length(js)], fixed = TRUE)[1] - 1L
+  js_actions <- regmatches(js[start:end], regexpr('data-action="[^"]+"', js[start:end]))
+  js_actions <- sub('^data-action="([^"]+)"$', "\\1", js_actions)
+  expect_true(all(c("zoom-in", "fit-all", "toggle-drawer") %in% js_actions))
+
+  html <- as.character(sideview_ui(list(), gadget = TRUE))
+  bar <- regmatches(html, regexpr('<div class="sideview-toolbar">.*?</div>', html))
+  r_actions <- sub('^data-action="([^"]+)"$', "\\1",
+                   regmatches(bar, gregexpr('data-action="[^"]+"', bar))[[1]])
+  expect_false("suggest-mappings" %in% js_actions)
+  expect_setequal(r_actions, c(js_actions, "suggest-mappings", "gadget-cancel", "gadget-done"))
+})
+
+test_that("render_card_tag carries the CDISC tag and variable labels for the gadget", {
+  fx <- sv_cdisc_fixtures()
+  card <- sv_cdisc_finalize(list(sv_normalize(fx$dm, name = "dm")), "auto")[[1]]
+  html <- as.character(render_card_tag(card))
+  expect_match(html, "data-cdisc=", fixed = TRUE)
+  expect_match(html, "data-col-labels=", fixed = TRUE)
+  expect_match(html, 'title="Unique Subject Identifier"', fixed = TRUE)
+  plain <- as.character(render_card_tag(sv_normalize(data.frame(x = 1), name = "p")))
+  expect_false(grepl("data-cdisc=", plain, fixed = TRUE))
+  expect_false(grepl("data-col-labels=", plain, fixed = TRUE))
+})
+
+test_that("sideview_server refuses a bad cdisc argument", {
+  expect_error(sideview_server(list(), cdisc = TRUE), "cdisc")
+  expect_error(sideview_server(list(), cdisc = c(a = "AE", a = "LB")), "duplicate")
+  expect_no_error(sideview_server(list(), cdisc = c(a = "AE")))
+})
+
+test_that("the container tag carries data-sv-shortcuts only when the option is FALSE", {
+  expect_false(grepl("data-sv-shortcuts", as.character(sideview_ui(mtcars)), fixed = TRUE))
+  withr::with_options(list(sideview.shortcuts = FALSE),
+    expect_match(as.character(sideview_ui(mtcars)), "data-sv-shortcuts=\"false\"", fixed = TRUE))
+})
+
+test_that("view = sets data-sv-view on the container and is validated", {
+  expect_true(grepl('data-sv-view="canvas"', as.character(sideview_ui(mtcars)), fixed = TRUE))
+  expect_true(grepl('data-sv-view="list"', as.character(sideview_ui(mtcars, view = "list")), fixed = TRUE))
+  withr::with_options(list(sideview.view = "list"),
+    expect_true(grepl('data-sv-view="list"', as.character(sideview_ui(mtcars)), fixed = TRUE)))
+  expect_error(sideview(mtcars, view = "grid", run = FALSE), "should be one of")
+  expect_s3_class(sideview(mtcars, view = "list", run = FALSE), "shiny.appobj")
+})

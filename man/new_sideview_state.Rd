@@ -19,13 +19,19 @@ new_sideview_state(
 
 \item{cards}{List of card state objects (each specifying \code{id}, \code{name}, \code{x}, \code{y},
 \code{width}, \code{height}, \code{minimized}, \code{sorts} and \code{filters}; a sort is
-\code{list(col, dir)} with \code{dir} \code{"asc"} or \code{"desc"}, a filter is \code{list(col, op, val)}).}
+\code{list(col, dir)} with \code{dir} \code{"asc"} or \code{"desc"}, a filter is \code{list(col, op, val)}).
+A card may also carry \code{user_sized = TRUE} (optional, since 0.9.0): the user
+resized it, so it keeps its size with the Accessible canvas on. With the
+switch on, a card the user did not resize is saved at its default (switch
+off) size, not the enlarged one.}
 
 \item{connections}{List of join connection objects (each specifying \code{from_table}, \code{from_col}, \code{to_table}, \code{to_col}, \code{join_type}).}
 
 \item{pipeline}{Named list containing \code{code} (character), \code{active_tab}
 (character) and, from version 0.3.0, the pipeline \code{steps} and \code{pipe}
-(\code{"\%>\%"} or \code{"|>"}). Without \code{steps}, \code{code} is restored as one custom step.}
+(\code{"\%>\%"} or \code{"|>"}), and optionally \code{style} (\code{"dplyr"} or \code{"pharmaverse"}, the style
+of the generated code). A state without \code{style} loads as \code{"dplyr"}; a recorded \code{style}
+wins over the \code{code_style} argument. Without \code{steps}, \code{code} is restored as one custom step.}
 }
 \value{
 An object of class \code{c("sideview_state", "list")}.

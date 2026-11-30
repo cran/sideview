@@ -4,22 +4,32 @@
 \alias{sv_codebook}
 \title{Codebook (Data Dictionary)}
 \usage{
-sv_codebook(..., top_n = 5L, file = NULL)
+sv_codebook(..., top_n = 5L, file = NULL, progress = NULL, cdisc = "auto")
 }
 \arguments{
-\item{...}{Data frames, or one list of data frames. Names default to the
-argument expressions, as in \code{\link[=sideview]{sideview()}}.}
+\item{...}{Data frames, duckdb tables or Arrow tables, or one list of them.
+Names default to the argument expressions, as in \code{\link[=sideview]{sideview()}}. A duckdb or
+Arrow table is profiled in full inside the database; it is never collected.}
 
 \item{top_n}{Number of most common values listed in \code{top_values}.}
 
 \item{file}{Optional path ending in \code{.csv} or \code{.xlsx} (needs the \code{writexl}
 package). The codebook is still returned, invisibly.}
+
+\item{progress}{Optional \verb{function(table, j, n_cols)}, called before each
+column is profiled.}
+
+\item{cdisc}{Fills the \code{domain} column: \code{"auto"} (default) detects the CDISC
+domain of each table, \code{FALSE} leaves it empty, and a named character vector
+(table name to domain code) sets the domain of the tables it names.}
 }
 \value{
-A data frame with columns \code{table}, \code{column}, \code{position}, \code{class},
-\code{label}, \code{n}, \code{n_missing}, \code{pct_missing}, \code{n_distinct}, \code{unique_key},
-\code{min}, \code{q1}, \code{median}, \code{q3}, \code{max} (as text, so dates fit), \code{mean}, \code{sd},
-\code{top_values} and \code{issues}.
+A data frame with columns \code{table}, \code{domain} (the CDISC domain, \code{NA}
+when the table is not recognised), \code{column}, \code{position}, \code{class},
+\code{label}, \code{n}, \code{rows_profiled}, \code{n_missing}, \code{pct_missing}, \code{n_distinct},
+\code{unique_key}, \code{min}, \code{q1}, \code{median}, \code{q3}, \code{max} (as text, so dates fit),
+\code{mean}, \code{sd}, \code{top_values} and \code{issues}. \code{rows_profiled} is the number of
+rows the profile used; it equals \code{n} except for a preview of a larger table.
 }
 \description{
 One row per column across one or more tables: type, label, missingness,
@@ -27,6 +37,17 @@ distinct values, whether the column is a unique key, range and quartiles,
 mean and SD, the most common values and data-quality flags. Write it to CSV
 or Excel to document a dataset or check it before analysis.
 }
+\section{Duckdb and Arrow tables}{
+
+Each column of a duckdb or Arrow table is profiled in full by duckdb, one
+column at a time, so \code{n} and \code{rows_profiled} are the table's row count, and
+a very wide table takes longer rather than more memory; use \code{progress} to
+report on it. In the gadget, a card that only has a preview (duckdb is not
+installed, or the link to the table was lost) is profiled from its first 50
+rows: \code{n} is still the true row count, \code{rows_profiled} is 50, and the other
+columns describe those rows.
+}
+
 \examples{
 patients <- data.frame(id = 1:4, sex = c("M", "F", "f", NA), age = c(40, 51, 62, 999))
 sv_codebook(patients)

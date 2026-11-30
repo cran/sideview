@@ -98,6 +98,17 @@ function sendToShiny(name, value) {
     }
   }
 
+  // A screen-reader-only <caption> with the card name (a text node, so no escaping is needed).
+  function ensureTableCaption(table, name) {
+    var cap = table.querySelector(':scope > caption');
+    if (!cap) {
+      cap = document.createElement('caption');
+      table.insertBefore(cap, table.firstChild);
+    }
+    cap.className = 'sv-sr-only';
+    cap.textContent = String(name);
+  }
+
   VirtualTable.prototype.initDOM = function () {
     this.tbody = this.table.querySelector('tbody');
     if (!this.tbody) {
@@ -233,8 +244,67 @@ function sendToShiny(name, value) {
     return '';
   };
 
+  // What a cell shows for a value: "NA" for a missing one. The card render and cellText share it.
+  function cellDisplay(val) {
+    return (val === null || val === undefined) ? 'NA' : val;
+  }
+
+  /**
+   * The text the card cell at virtual row i (sorted, filtered order) and column col (a name or a
+   * position) shows: "NA" when missing. null while the row's block has not landed yet (the request
+   * is made; onBlock tells when it is in), or when i is outside the table.
+   */
+  VirtualTable.prototype.cellText = function (i, col) {
+    var c = typeof col === 'number' ? col : this.colNames.indexOf(col);
+    if (c < 0 || c >= this.colNames.length || i < 0 || i >= this.getRowCount()) return null;
+    var val;
+    if (this.remote && this.remote.active) {
+      var row = this.remoteRowAt(i);
+      if (!row) return null;
+      val = row.get(c);
+    } else {
+      var active = this.getActiveIndices();
+      val = this.getCellValue(active !== null ? active[i] : i, this.colNames[c], c);
+    }
+    return String(cellDisplay(val));
+  };
+
+  /** Call fn(blockIndex) after a remote row block lands; returns the function that unsubscribes. */
+  VirtualTable.prototype.onBlock = function (fn) {
+    var self = this;
+    if (!this._blockListeners) this._blockListeners = [];
+    this._blockListeners.push(fn);
+    return function () {
+      var k = self._blockListeners ? self._blockListeners.indexOf(fn) : -1;
+      if (k >= 0) self._blockListeners.splice(k, 1);
+    };
+  };
+
+  // Row height in px (the CSS row height must match); re-renders the rendered window.
+  VirtualTable.prototype.setRowHeight = function (px) {
+    px = Number(px);
+    if (!(px > 0) || px === this.rowHeight) return;
+    // Keep the first visible row: rescale the scroll position by the new row height.
+    var sc = this.scrollContainer;
+    var firstRow = sc ? sc.scrollTop / this.rowHeight : 0;
+    this.rowHeight = px;
+    this.render();
+    if (sc && firstRow > 0) {
+      // after the render, so the spacers already have the new total height
+      sc.scrollTop = firstRow * px;
+      this.render();
+    }
+  };
+
   VirtualTable.prototype.render = function () {
     var totalCount = this.getRowCount();
+    // Table ARIA: the rendered window is a slice, so say how big the whole table is. Header = row 1.
+    var numColsAria = this.colNames.length || this.table.querySelectorAll('thead th').length || 1;
+    if (isFinite(totalCount)) this.table.setAttribute('aria-rowcount', String(totalCount + 1));
+    else this.table.removeAttribute('aria-rowcount');
+    this.table.setAttribute('aria-colcount', String(numColsAria));
+    var headTr = this.table.querySelector('thead tr');
+    if (headTr) headTr.setAttribute('aria-rowindex', '1');
     var totalVirtualHeight = totalCount * this.rowHeight;
     var scrollTop = this.scrollContainer ? this.scrollContainer.scrollTop : 0;
     var viewportHeight = this.scrollContainer ? (this.scrollContainer.clientHeight || 380) : 380;
@@ -270,6 +340,7 @@ function sendToShiny(name, value) {
       var tr = document.createElement('tr');
       tr.dataset.rowIndex = rawRowIndex;
       tr.dataset.virtualIndex = i;
+      tr.setAttribute('aria-rowindex', String(i + 2));
       if (remoteOn && !remoteRow) tr.className = 'sideview-row-loading';
 
       for (var c = 0; c < numCols; c++) {
@@ -278,7 +349,7 @@ function sendToShiny(name, value) {
         var val = remoteOn
           ? (remoteRow ? remoteRow.get(c) : '…')
           : this.getCellValue(rawRowIndex, colName, c);
-        td.textContent = (val === null || val === undefined) ? 'NA' : val;
+        td.textContent = cellDisplay(val);
 
         var knownType = this.colTypes ? this.colTypes[colName] : null;
         var isNum = (knownType === 'numeric' || knownType === 'integer' || knownType === 'double') ||
@@ -613,16 +684,23 @@ function sendToShiny(name, value) {
     r.count = msg.total;
     this.render();
     if (countChanged && typeof this.onRemoteCount === 'function') this.onRemoteCount(msg.total, r.total);
+    (this._blockListeners || []).slice().forEach(function (fn) {
+      try { fn(b); } catch (e) { /* a listener never breaks the table */ }
+    });
   };
 
   VirtualTable.prototype.destroy = function () {
     if (this.scrollContainer && typeof this.scrollContainer.removeEventListener === 'function' && this._scrollHandler) {
       this.scrollContainer.removeEventListener('scroll', this._scrollHandler);
     }
+    this._blockListeners = [];
   };
+
+  var engineSeqCounter = 0;
 
   function SideviewEngine(containerElement, options) {
     var self = this;
+    this._engSeq = ++engineSeqCounter;
     this.container = typeof containerElement === 'string'
       ? document.querySelector(containerElement)
       : containerElement;
@@ -640,6 +718,14 @@ function sendToShiny(name, value) {
       mode: 'standalone',
       cards: []
     }, options);
+
+    // Namespace prefix of this engine's Shiny inputs and routed messages:
+    // options.ns (a module), else data-sv-ns on the container, else "" (the gadget).
+    var dataNs = this.container.getAttribute ? this.container.getAttribute('data-sv-ns') : null;
+    this.ns = typeof this.options.ns === 'string' ? this.options.ns
+      : (typeof dataNs === 'string' ? dataNs : '');
+    this._handlers = {};
+    this._registeredAs = null;
 
     // Global (window/document) listeners registered through listenGlobal() are
     // removed again by destroy(), so re-rendered widgets don't leak handlers.
@@ -660,20 +746,83 @@ function sendToShiny(name, value) {
     // Join diagnostics by join signature (tables + keys); see joinDiagFor().
     this.joinDiag = {};
     this.joinDiagPending = {};
+    // SUPP-- merge checks by step key, the latest request id per key, and what each id asked for
+    this.suppChecks = {};
+    this.suppReq = {};
+    this.suppPending = {};
+    this._suppSeq = 0;
+    // the report at the top of the Discrepancy tab: {kind: 'join' | 'supp', id} (the latest shown)
+    this.reportFocus = null;
+    this._seenJoins = {};
     this.colProfiles = {};
     this.colProfilePending = {};
     this.joinCheckStepId = null;
+    // Derived cards (the rows behind a check count): requests waiting for R, the buttons of the report
+    // on show (by a per-render id), the card an offer made, cards an opened state placed, and the guards
+    // of reconcileDerived()
+    this.derivePending = {};
+    this._deriveSeq = 0;
+    this._deriveOffers = {};
+    this._deriveSig = {};
+    this._deriveFailed = {};
+    this._deriveSkip = {};
+    this._deriveSkipTimer = null;
+    // tables R removed (a cascade, a failed rebuild): not asked of R again until an input has left and come back
+    this._rRemoved = {};
+    this._derivePendTimer = null;
+    this._pendingGeo = {};
+    this._forgot = {};
+    this._reconTimer = null;
+    this._reconciling = false;
+    this._cardSig = '';
+    // Live-region announcements (see announce()); the last 50 messages are kept for tests.
+    this.announceLog = [];
+    this._accessSubs = [];
+    // The Accessible canvas state, resolved once here (see accessOn()); only setAccess() changes it.
+    this._access = resolveAccess(this);
+    // 'canvas' | 'list' (see setView); the list view is built the first time it is shown.
+    this.view = 'canvas';
+    this.listView = null;
+    this._hiddenGeom = null;
+    this._pendingView = null;
+    this._annQueue = [];
+    this._annTimer = null;
+    this._annNextAt = 0;
+    this._annPrev = null;
+    this._annSteps = [];
+    this._annRepTimer = null;
+    this._annDestroyed = false;
+    this._annWatch = {};
 
     // The composable pipeline is the single source of the generated code.
     if (!global.SideviewPipeline) {
       throw new Error('sideview: sv-pipeline.js must be loaded before sideview.js');
     }
+    this.ruleDraft = null;
+    // the join step whose Columns picker is open (one at a time, never beside the rule row)
+    this.colsOpen = null;
+    // the starting style of the generated code: option (widget), data attribute (gadget), else dplyr;
+    // a loaded state's own style wins over it (see applyState)
+    this.initialStyle = this.options.codeStyle ||
+      (this.container.getAttribute ? this.container.getAttribute('data-sv-code-style') : null) || 'dplyr';
     this.pipeline = new global.SideviewPipeline.Pipeline({
       pipe: this.options.pipe,
-      onChange: function () { self.renderPipeline(); }
+      style: this.initialStyle,
+      onChange: function (_p, label) {
+        if (label === 'undo' || label === 'redo') {
+          self.forgetSuppChecks(null);
+          self.syncSplinesToJoins();
+        }
+        self.announceStepChange(label);
+        self.renderPipeline();
+        // a join check result is not a change of the work; everything else is
+        if (label !== 'checks') self.scheduleSnapshot();
+        if (label !== 'checks') self.reconcileDerived();
+      }
     });
 
     this.initDOM();
+    this.ensureAnnouncer();
     // Focusable (not in the tab order) so clicks give it keyboard focus.
     if (!this.container.hasAttribute('tabindex')) this.container.setAttribute('tabindex', '-1');
     this.ensureToolbarExtras();
@@ -682,6 +831,8 @@ function sendToShiny(name, value) {
     this.ensureDrawer();
     hydrateIcons(this.container);
     this.initPanzoom();
+    this.onAccessChange(function (on) { self.applyZoomFloor(on); });
+    this.onAccessChange(function (on) { self.applyAccessLayout(on); });
     this.initEventListeners();
     this.initExistingCards();
 
@@ -692,7 +843,8 @@ function sendToShiny(name, value) {
     }
 
     if (this.options.pipeline) {
-      this.pipeline.load(this.options.pipeline);
+      // not a workspace state: a pipeline without a style keeps the engine's starting style
+      this.pipeline.load(Object.assign({}, this.options.pipeline, { style: this.options.pipeline.style || this.initialStyle }));
       this.pipeline.undoStack = [];
     }
     this.renderPipeline();
@@ -703,9 +855,30 @@ function sendToShiny(name, value) {
       if (restoredOut.missing.length) this.showToast(stateSummary(restoredOut), 'warning');
     }
 
+    // The Accessible canvas class, from the stored choice / R default (no announcement at start).
+    if (this.container.classList) this.container.classList.toggle('sv-access', this.accessOn());
+    // The keyboard model of the Accessible canvas (sv-access.js), when that script is loaded.
+    if (typeof global.SideviewAccess === 'function') this.access = new global.SideviewAccess(this);
     this.registerShinyHandlers();
     this.initMinimap();
     this.initLayoutObserver();
+    // The starting view. A restored state's view.mode (applyState) wins over the `view` argument.
+    // Applied after the first layout, so the cards are measured while visible; silent: nothing is
+    // announced and focus stays where it is.
+    var startView = this._pendingView || this.options.view ||
+      (this.container.getAttribute ? this.container.getAttribute('data-sv-view') : null);
+    this._pendingView = null;
+    if (startView === 'list') this.setView('list', { silent: true });
+
+    // Registered last: an engine whose setup threw never replaces a working one for this ns.
+    this.registerEngine();
+
+    // A module tells R it is ready (R then sends its cards) and reports its work back.
+    this._constructed = true;
+    if (typeof this.options.ns === 'string') {
+      this.sendReady(0);
+      this.scheduleSnapshot();
+    }
   }
 
   // ---- icons ----------------------------------------------------------------
@@ -737,10 +910,13 @@ function sendToShiny(name, value) {
     inspect: '<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>',
     download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
     alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+    list: '<line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/>',
     save: '<path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/>',
     folderOpen: '<path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>',
     search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
     map: '<path d="M14.106 5.553a2 2 0 0 0 1.788 0l3.659-1.83A1 1 0 0 1 21 4.619v12.764a1 1 0 0 1-.553.894l-4.553 2.277a2 2 0 0 1-1.788 0l-4.212-2.106a2 2 0 0 0-1.788 0l-3.659 1.83A1 1 0 0 1 3 19.381V6.618a1 1 0 0 1 .553-.894l4.553-2.277a2 2 0 0 1 1.788 0z"/><path d="M15 5.764v15"/><path d="M9 3.236v15"/>',
+    calendar: '<path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/>',
+    merge: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/>',
     keyboard: '<rect width="20" height="16" x="2" y="4" rx="2"/><path d="M6 8h.01"/><path d="M10 8h.01"/><path d="M14 8h.01"/><path d="M18 8h.01"/><path d="M8 12h.01"/><path d="M12 12h.01"/><path d="M16 12h.01"/><path d="M7 16h10"/>'
   };
 
@@ -768,6 +944,17 @@ function sendToShiny(name, value) {
   }
 
   // ---- small shared helpers -------------------------------------------------
+
+  // True when el can take focus by itself: any tabindex, or an enabled native control.
+  function canTakeFocus(el) {
+    if (!el || !el.getAttribute) return false;
+    if (el.getAttribute('tabindex') !== null) return true;
+    if (el.disabled) return false;
+    var tag = (el.tagName || '').toLowerCase();
+    if (tag === 'a') return el.hasAttribute('href');
+    return tag === 'button' || tag === 'input' || tag === 'select' || tag === 'textarea' ||
+      el.isContentEditable === true;
+  }
 
   function escapeHtml(value) {
     return String(value == null ? '' : value)
@@ -821,8 +1008,19 @@ function sendToShiny(name, value) {
     if (path.dataset.connId) hit.dataset.connId = path.dataset.connId;
     var title = path.querySelector('title');
     if (title) hit.appendChild(title);
-    hit.addEventListener('mouseenter', function () { path.classList.add('is-hover'); });
-    hit.addEventListener('mouseleave', function () { path.classList.remove('is-hover'); });
+    // A suggestion group (a CDISC key set) lights up as one: hover on a member marks all.
+    function setHover(on) {
+      var g = path.dataset.group;
+      var members = [path];
+      if (g && engine.svg) {
+        members = [];
+        var all = engine.svg.querySelectorAll('.sideview-spline-suggested-cdisc');
+        for (var i = 0; i < all.length; i++) if (all[i].dataset.group === g) members.push(all[i]);
+      }
+      members.forEach(function (m) { m.classList.toggle('is-hover', on); });
+    }
+    hit.addEventListener('mouseenter', function () { setHover(true); });
+    hit.addEventListener('mouseleave', function () { setHover(false); });
     if (path.dataset.suggested) {
       hit.addEventListener('click', function (e) {
         e.stopPropagation();
@@ -844,6 +1042,43 @@ function sendToShiny(name, value) {
     }
   }
 
+  // The pre-clipboard-API way: select a throwaway field and run the copy command.
+  // It works in a frame that has no clipboard-write permission. The field goes in
+  // `host` so that it stays inside any dialog or fullscreen element.
+  function copyBySelection(text, host) {
+    var previous = document.activeElement;
+    var field = document.createElement('textarea');
+    field.className = 'sideview-copy-buffer';
+    field.value = text;
+    field.setAttribute('readonly', '');
+    field.setAttribute('aria-hidden', 'true');
+    field.setAttribute('tabindex', '-1');
+    host.appendChild(field);
+    var ok = false;
+    try {
+      field.focus({ preventScroll: true });
+      field.select();
+      ok = document.execCommand('copy') === true;
+    } catch (err) {
+      ok = false;
+    }
+    host.removeChild(field);
+    if (previous && previous.focus) previous.focus({ preventScroll: true });
+    return ok;
+  }
+
+  // Resolves to true only if the text was copied. writeText() is refused in some
+  // viewer frames, so any failure falls back to copyBySelection().
+  function copyText(text, host) {
+    function fallback() { return copyBySelection(text, host); }
+    if (!(navigator.clipboard && navigator.clipboard.writeText)) return Promise.resolve(fallback());
+    try {
+      return navigator.clipboard.writeText(text).then(function () { return true; }, fallback);
+    } catch (err) {
+      return Promise.resolve(fallback());
+    }
+  }
+
   // Shown in the code panel when there is nothing to run. It is display text
   // only and must never become the generated code.
   var CODE_PLACEHOLDER = '# Connect two columns to generate pipeline code';
@@ -851,6 +1086,78 @@ function sendToShiny(name, value) {
     if (code === null || code === undefined) return true;
     var t = String(code).trim();
     return t === '' || t === CODE_PLACEHOLDER;
+  }
+
+  // ---- full table vs preview -------------------------------------------------
+  // A lazy card holds a preview of a larger table. The gadget asks R for the whole table
+  // (data-rows-basis="full") unless the link was lost ("preview"); the widget never can.
+
+  function fmtCount(n) { return n == null || !isFinite(Number(n)) ? '?' : Number(n).toLocaleString('en-US'); }
+
+  function previewBadgeText(shown, total) {
+    return 'First ' + fmtCount(shown) + ' of ' + fmtCount(total) + ' rows';
+  }
+
+  // Rows held in a card's data: columns as arrays, or an array of row objects.
+  function previewRowCount(data) {
+    if (!data) return null;
+    if (Array.isArray(data)) return data.length;
+    var keys = Object.keys(data);
+    if (!keys.length) return 0;
+    var first = data[keys[0]];
+    return Array.isArray(first) ? first.length : 1;
+  }
+
+  /** True row count of a table: a card element (data-table-rows) or widget card data (totalRows). */
+  function tableRows(card) {
+    if (!card) return NaN;
+    if (card.dataset) {
+      var n = parseInt(card.dataset.tableRows, 10);
+      if (!isNaN(n)) return n;
+      return card._virtualTable ? card._virtualTable.totalRows : NaN;
+    }
+    return card.totalRows != null ? Number(card.totalRows) : NaN;
+  }
+
+  /** 'full' when R answers from the whole table; 'preview' for the rows on the canvas only. */
+  function rowsBasis(cardEl) {
+    return (cardEl && cardEl.dataset && cardEl.dataset.rowsBasis) || 'full';
+  }
+
+  function isFullLazy(cardEl) {
+    return !!(cardEl && cardEl.dataset && cardEl.dataset.lazy) && rowsBasis(cardEl) === 'full';
+  }
+
+  /** What a check that only saw part of a table was based on; '' when it saw all of it. */
+  function basisNoteText(parts) {
+    var cut = parts.filter(function (p) { return p.n < p.total; });
+    if (!cut.length) return '';
+    var same = cut.every(function (p) { return p.n === cut[0].n; });
+    return same ? 'Based on the first ' + fmtCount(cut[0].n) + ' rows' :
+      'Based on the first ' + cut.map(function (p) { return fmtCount(p.n) + ' rows of ' + p.name; }).join(' and ');
+  }
+
+  /** The note under a check that only saw part of a table; '' when it saw all of it. */
+  function basisNoteHtml(parts) {
+    var text = basisNoteText(parts);
+    return text ? '<p class="sideview-basis-note">' + escapeHtml(text) + '</p>' : '';
+  }
+
+  /**
+   * Lazy cards among `names` as basis parts ({n, total, name}): the rows held on the canvas
+   * (data-preview-rows) and the true row count. Checks that R runs on card$data (discrepancy,
+   * Auto Map) see only these rows.
+   */
+  function previewParts(engine, names) {
+    var parts = [];
+    names.forEach(function (name) {
+      if (!name) return;
+      var el = engine.cardElByName(name);
+      if (!el || !(el.dataset.lazy || el.dataset.truncated)) return;
+      var n = parseInt(el.dataset.previewRows, 10), total = tableRows(el);
+      if (!isNaN(n) && !isNaN(total)) parts.push({ n: n, total: total, name: name });
+    });
+    return parts;
   }
 
   function asArray(x) {
@@ -875,6 +1182,69 @@ function sendToShiny(name, value) {
     }
     return rows;
   }
+
+  // ---- Shiny transport: namespaced inputs and an ns-routed engine registry ------
+  // Every input an engine sends is prefixed with its namespace; every R message
+  // carries `ns` and reaches the engine registered under it. Only module engines
+  // (a string ns) and the gadget (mode 'standalone', key "") register, so an
+  // embedded htmlwidget never receives or steals R messages.
+  SideviewEngine.prototype.send = function (name, value) {
+    return sendToShiny(this.ns + name, value);
+  };
+
+  /** True when an R session backs this engine: the gadget, or a module. */
+  SideviewEngine.prototype.hasR = function () {
+    if (typeof global.Shiny === 'undefined') return false;
+    return typeof this.options.ns === 'string' || this.options.mode !== 'embedded';
+  };
+
+  SideviewEngine.prototype.registerEngine = function () {
+    var registers = typeof this.options.ns === 'string' || this.options.mode === 'standalone';
+    if (!registers) return;
+    var reg = global.__sideviewEngines = global.__sideviewEngines || {};
+    var old = reg[this.ns];
+    if (old && old !== this && typeof old.destroy === 'function') {
+      try { old.destroy(); } catch (e) {}
+    }
+    reg[this.ns] = this;
+    this._registeredAs = this.ns;
+  };
+
+  SideviewEngine.prototype.unregisterEngine = function () {
+    var reg = global.__sideviewEngines;
+    if (reg && this._registeredAs !== null && reg[this._registeredAs] === this) {
+      delete reg[this._registeredAs];
+    }
+    this._registeredAs = null;
+  };
+
+  /** Register fn for a message type; Shiny sees one handler per type, which routes by data.ns. */
+  SideviewEngine.prototype.onMessage = function (type, fn) {
+    this._handlers[type] = fn;
+    var routed = global.__sideviewRouted = global.__sideviewRouted || {};
+    if (routed[type]) return;
+    routed[type] = true;
+    global.Shiny.addCustomMessageHandler(type, function (data) {
+      var reg = global.__sideviewEngines || {};
+      Object.keys(reg).forEach(function (k) {
+        var c = reg[k] && reg[k].container;
+        if (c && c.isConnected === false) {
+          var gone = reg[k];
+          delete reg[k];
+          try { if (typeof gone.destroy === 'function') gone.destroy(); } catch (e) {}
+        }
+      });
+      var key = (data && typeof data.ns === 'string') ? data.ns : '';
+      var target = reg[key];
+      if (!target || typeof target._handlers[type] !== 'function') {
+        if (typeof console !== 'undefined' && console.warn) {
+          console.warn('[Sideview] no engine for message "' + type + '" (ns "' + key + '")');
+        }
+        return;
+      }
+      target._handlers[type](data);
+    });
+  };
 
   SideviewEngine.prototype.listenGlobal = function (target, type, fn, opts) {
     target.addEventListener(type, fn, opts);
@@ -918,10 +1288,13 @@ function sendToShiny(name, value) {
       // the minimap moves up above it.
       self.container.classList.toggle('sv-compact', self.container.clientWidth < 1040);
       if (self.cards) self.freezeAllCardSizes();
-      // First layout with a real size (a widget can start hidden in a tab).
-      if (self._needsInitialLayout && self.container.clientWidth > 0) {
+      // First layout with a real size (a widget can start hidden in a tab). Not while the list
+      // view is showing: the canvas is hidden then and every card would measure 0 x 0, so
+      // setView('canvas') runs the deferred layout instead.
+      if (self._needsInitialLayout && self.view !== 'list' && self.container.clientWidth > 0) {
         self._needsInitialLayout = false;
-        if (self.arrangeCards(true) && !self._restoredView) self.fitAll({ maxScale: 1, minScale: READABLE_SCALE });
+        if (self.arrangeCards(true) && !self._restoredView) self.fitAll({ maxScale: 1, minScale: Math.max(READABLE_SCALE, self.minScaleNow()) });
+        self.scheduleSnapshot();
       }
       self.scheduleConnectorUpdate();
     };
@@ -1051,9 +1424,21 @@ function sendToShiny(name, value) {
     var availH = this.container.clientHeight - top - this.chromeBottom();
     if (availW <= 0 || availH <= 0) return;
     var s = Math.min(availW / Math.max(maxX - minX, 1), availH / Math.max(maxY - minY, 1));
-    var lo = Math.max(opts.minScale || 0, this.options.minScale);
+    var lo = Math.max(opts.minScale || 0, this.minScaleNow());
     var hi = Math.min(opts.maxScale || this.options.maxScale, this.options.maxScale);
     s = Math.min(Math.max(s, lo), hi);
+    var fc = this.accessOn() ? this.focusedCard() : null;
+    if (fc && !fc.classList.contains('is-maximized')) {
+      // keep the focused card where it is on screen while the zoom changes
+      var cr = fc.getBoundingClientRect();
+      var kr = this.container.getBoundingClientRect();
+      pz.zoomToPoint(s, { clientX: cr.left + cr.width / 2, clientY: cr.top + cr.height / 2 });
+      var pn = pz.getPan();
+      var dx = (kr.left + kr.width / 2) - (cr.left + cr.width / 2);
+      var dy = (kr.top + kr.height / 2) - (cr.top + cr.height / 2);
+      pz.pan(pn.x + dx, pn.y + dy);
+      return;
+    }
     pz.zoom(s);
     pz.pan(margin - minX * s, top - minY * s);
   };
@@ -1075,7 +1460,7 @@ function sendToShiny(name, value) {
     var availH = this.container.clientHeight - top - this.chromeBottom();
     if (availW <= 0 || availH <= 0) return false;
     var s = Math.min(availW / w, availH / h);
-    var lo = Math.max(READABLE_SCALE, this.options.minScale);
+    var lo = Math.max(READABLE_SCALE, this.minScaleNow());
     var hi = Math.min(1.5, this.options.maxScale);
     s = Math.min(Math.max(s, lo), hi);
     pz.zoom(s);
@@ -1254,11 +1639,16 @@ function sendToShiny(name, value) {
       var el = card.element;
       if (!el) return;
       var name = el.dataset.cardName || card.name || String(id);
-      var dimsEl = el.querySelector('.sideview-card-header .sideview-badge:not(.sideview-badge-type)');
+      var dimsEl = el.querySelector('.sideview-card-header .sideview-badge-dims');
       var dims = dimsEl ? dimsEl.textContent.trim() : '';
       var lname = name.toLowerCase();
       var at = q ? lname.indexOf(q) : 0;
       if (at >= 0) out.push({ id: id, el: el, name: name, dims: dims, col: null, rank: at === 0 ? 0 : 1 });
+      else if (q && card.cdisc &&
+        [card.cdisc.domain, card.cdisc.label].some(function (t) { return t && String(t).toLowerCase().indexOf(q) >= 0; })) {
+        // the domain code or the dataset label (not a name prefix)
+        out.push({ id: id, el: el, name: name, dims: dims, col: null, rank: 1 });
+      }
       if (!q) return;
       var ths = el.querySelectorAll('thead th[data-col-name]');
       var seen = {};
@@ -1285,8 +1675,7 @@ function sendToShiny(name, value) {
         existing.parentNode.removeChild(existing);
         var back = this._searchReturnFocus;
         this._searchReturnFocus = null;
-        if (back && back.focus && this.container.contains(back)) back.focus();
-        else { try { this.container.focus({ preventScroll: true }); } catch (e) {} }
+        this.returnFocus(back);
       }
       return false;
     }
@@ -1297,6 +1686,7 @@ function sendToShiny(name, value) {
     }
     if (this.closeActivePopover) this.closeActivePopover();
     this.toggleShortcuts(false);
+    if (this.access) this.access.cancelConnect();
     this._searchReturnFocus = document.activeElement;
     var n = ++searchSeq;
     var listId = 'sv-search-list-' + n;
@@ -1402,22 +1792,41 @@ function sendToShiny(name, value) {
   };
 
   SideviewEngine.prototype.destroy = function () {
+    this.unregisterEngine();
+    this._annDestroyed = true;
+    if (this._annTimer) { clearTimeout(this._annTimer); this._annTimer = null; }
+    if (this._annRepTimer) { clearTimeout(this._annRepTimer); this._annRepTimer = null; }
+    this._annQueue = [];
+    this.container.querySelectorAll('.sideview-announcer, .sideview-announcer-alert').forEach(function (n) { n.remove(); });
+    if (this._snapshotTimer) { clearTimeout(this._snapshotTimer); this._snapshotTimer = null; }
+    if (this._reconTimer) { clearTimeout(this._reconTimer); this._reconTimer = null; }
+    if (this._deriveSkipTimer) { clearTimeout(this._deriveSkipTimer); this._deriveSkipTimer = null; }
+    if (this._derivePendTimer) { clearInterval(this._derivePendTimer); this._derivePendTimer = null; }
+    if (this._cardResizeObserver) { this._cardResizeObserver.disconnect(); this._cardResizeObserver = null; }
     this._globalListeners.forEach(function (l) {
       try { l[0].removeEventListener(l[1], l[2], l[3]); } catch (e) {}
     });
     this._globalListeners = [];
+    if (this.access) { try { this.access.destroy(); } catch (e) {} this.access = null; }
+    this._accessSubs = [];
+    if (this.svg) {
+      var mdefs = this.svg.querySelector('defs.sideview-marker-defs');
+      if (mdefs && mdefs.parentNode) mdefs.parentNode.removeChild(mdefs);
+    }
     if (this._resizeObserver) { this._resizeObserver.disconnect(); this._resizeObserver = null; }
     if (this.panzoom && this.panzoom.destroy) this.panzoom.destroy();
     this.cards.forEach(function (card) {
       if (card.virtualTable && card.virtualTable.destroy) card.virtualTable.destroy();
     });
     this.closeActivePopover();
+    if (this.listView) { try { this.listView.destroy(); } catch (e) {} this.listView = null; }
     var dialogs = this.container.querySelectorAll('.sideview-shortcuts-scrim, .sideview-search-scrim');
     for (var di = 0; di < dialogs.length; di++) {
       if (dialogs[di].parentNode) dialogs[di].parentNode.removeChild(dialogs[di]);
     }
     if (lastActiveEngine === this) lastActiveEngine = null;
     if (this.container._sideviewInstance === this) this.container._sideviewInstance = null;
+    this._destroyed = true;
   };
 
   // ---- theme ------------------------------------------------------------------
@@ -1485,12 +1894,18 @@ function sendToShiny(name, value) {
         else tb.appendChild(b);
       }
       after = b;
+      return b;
     };
     add('open-search', 'search', 'Find a card or column (Ctrl+K)');
     add('save-workspace', 'save', 'Save workspace (cards, joins, pipeline)');
     add('open-workspace', 'folderOpen', 'Open a saved workspace');
     add('toggle-theme', 'moon', 'Switch to dark theme (T)');
     add('show-shortcuts', 'keyboard', 'Keyboard shortcuts (?)');
+    // The view toggle keeps one name; aria-pressed says whether the list is showing.
+    var vt = add('toggle-view', 'list', 'List view');
+    vt.setAttribute('data-sv-view-toggle', '');
+    vt.setAttribute('aria-pressed', this.view === 'list' ? 'true' : 'false');
+    vt.title = 'List view: the tables as text, for keyboard and screen-reader use';
   };
 
   // Keys in the shortcut list. Kept in sync with the keydown handlers.
@@ -1501,16 +1916,222 @@ function sendToShiny(name, value) {
     [['Ctrl+K'], 'Find a card or column'],
     [['Double-click a card title'], 'Zoom to that card'],
     [['M'], 'Show or hide the minimap'],
+    [['L'], 'Show or hide variable labels'],
     [['D'], 'Show or hide the drawer'],
     [['T'], 'Switch light / dark theme'],
     [['/'], 'Type an AI prompt'],
     [['Ctrl+Z', 'Ctrl+Y'], 'Undo / redo a pipeline step'],
-    [['Ctrl+Enter'], 'Add the step in a builder tab'],
+    [['Ctrl+Enter'], 'Add the step in a builder tab, or apply a date rule'],
     [['Esc'], 'Cancel a connection, close a popover, or restore a card'],
     [['?'], 'Show or hide this list']
   ];
 
+  // Keys of the Accessible canvas, listed only while the switch is on. Kept in sync with sv-access.js.
+  var ACCESS_SHORTCUTS = [
+    [['Arrows'], 'On a card: move it 20 px'],
+    [['Shift+Arrows'], 'On a card: move it 100 px'],
+    [['Alt+Arrows'], 'On a card or column: focus the nearest card in that direction'],
+    [['Enter'], 'On a card: focus its first column header. While connecting: join to the focused column'],
+    [['Left', 'Right'], 'On a column header: previous / next column'],
+    [['Esc'], 'On a column header: back to the card, or cancel connecting'],
+    [['C'], 'On a column header: start connecting from it'],
+    [['Delete'], 'On a column header: remove its join (several: choose from a menu)'],
+    [['J'], 'On a column header: focus the column it is joined to'],
+    [['PageUp', 'PageDown', 'Home', 'End'], 'On a card: scroll its table']
+  ];
+
+  function accessKeysHtml() {
+    return '<h3 class="sideview-shortcuts-sub" data-sv-access-keys-head>Accessible canvas keys</h3><dl data-sv-access-keys>' +
+      ACCESS_SHORTCUTS.map(function (row) {
+        return '<dt>' + row[0].map(function (k) { return '<kbd>' + escapeHtml(k) + '</kbd>'; }).join(' / ') +
+          '</dt><dd>' + escapeHtml(row[1]) + '</dd>';
+      }).join('') + '</dl>';
+  }
+
+  // Show the access key list in an open ? dialog only while the switch is on.
+  SideviewEngine.prototype.renderAccessKeys = function () {
+    var slot = this.container.querySelector('[data-sv-access-keys-slot]');
+    if (slot) slot.innerHTML = this.accessOn() ? accessKeysHtml() : '';
+  };
+
   var shortcutsSeq = 0;
+
+  // WCAG 2.1.4: single-key shortcuts can be turned off. Order: the stored choice, then the
+  // R default (data-sv-shortcuts="false" / options.shortcuts === false), then the view
+  // (off in the list view, on otherwise). A blocked localStorage counts as no stored value;
+  // the choice is then kept for the session in memory.
+  var SHORTCUTS_KEY = 'sideview.shortcuts';
+
+  SideviewEngine.prototype.shortcutsOn = function () {
+    var stored = null;
+    try { stored = global.localStorage.getItem(SHORTCUTS_KEY); } catch (e) { stored = null; }
+    if (stored === 'on') return true;
+    if (stored === 'off') return false;
+    if (this._shortcutsMem === true || this._shortcutsMem === false) return this._shortcutsMem;
+    var attr = this.container.getAttribute ? this.container.getAttribute('data-sv-shortcuts') : null;
+    if (attr === 'false' || this.options.shortcuts === false) return false;
+    return this.view !== 'list';
+  };
+
+  SideviewEngine.prototype.setShortcuts = function (on) {
+    on = !!on;
+    this._shortcutsMem = on;
+    try { global.localStorage.setItem(SHORTCUTS_KEY, on ? 'on' : 'off'); } catch (e) {}
+    var sw = this.container.querySelectorAll('[data-sv-shortcuts-switch]');
+    for (var i = 0; i < sw.length; i++) sw[i].setAttribute('aria-checked', on ? 'true' : 'false');
+    this.announce(on ? 'Keyboard shortcuts on.' : 'Keyboard shortcuts off.');
+    return on;
+  };
+
+  // The Accessible canvas switch. Resolved once, when the engine is built (resolveAccess): the stored
+  // choice, then this engine's memory (a blocked localStorage), then the R default
+  // (data-sv-access="true" / options.access === true), else off. There is no view fallback.
+  // Only setAccess() changes it afterwards, so another canvas on the page that changes the stored
+  // choice changes this one on its next load, never half-way (class, zoom floor and keys stay together).
+  var ACCESS_KEY = 'sideview.access';
+
+  function resolveAccess(engine) {
+    var stored = null;
+    try { stored = global.localStorage.getItem(ACCESS_KEY); } catch (e) { stored = null; }
+    if (stored === 'on') return true;
+    if (stored === 'off') return false;
+    if (engine._accessMem === true || engine._accessMem === false) return engine._accessMem;
+    var attr = engine.container.getAttribute ? engine.container.getAttribute('data-sv-access') : null;
+    return attr === 'true' || engine.options.access === true;
+  }
+
+  SideviewEngine.prototype.accessOn = function () {
+    if (this._access !== true && this._access !== false) this._access = resolveAccess(this);
+    return this._access;
+  };
+
+  SideviewEngine.prototype.setAccess = function (on) {
+    on = !!on;
+    this._accessMem = on;
+    this._access = on;
+    try { global.localStorage.setItem(ACCESS_KEY, on ? 'on' : 'off'); } catch (e) {}
+    // The focused card's centre before the larger text resizes it: the zoom floor keeps it there.
+    var fc0 = on ? this.focusedCard() : null;
+    var r0 = fc0 ? fc0.getBoundingClientRect() : null;
+    this._accessAnchor = r0 ? { card: fc0, x: r0.left + r0.width / 2, y: r0.top + r0.height / 2 } : null;
+    if (this.container.classList) this.container.classList.toggle('sv-access', on);
+    var arranged = this.accessLayout(on);
+    var sw = this.container.querySelectorAll('[data-sv-access-switch]');
+    for (var i = 0; i < sw.length; i++) sw[i].setAttribute('aria-checked', on ? 'true' : 'false');
+    this.announce(on ? 'Accessible canvas on.' + (arranged ? ' Cards were arranged so they do not overlap.' : '') : 'Accessible canvas off.');
+    this.renderAccessKeys();
+    var subs = this._accessSubs.slice();
+    for (var j = 0; j < subs.length; j++) {
+      try { subs[j](on); } catch (e) {}
+    }
+    return on;
+  };
+
+  // The larger cards of the Accessible canvas can overlap at their saved positions. Switching on, if any two
+  // overlap, the old positions are kept and the cards are arranged; switching off puts back every card the user
+  // has not moved since, so the default layout returns exactly.
+  SideviewEngine.prototype.accessLayout = function (on) {
+    var self = this;
+    if (on) {
+      var els = [];
+      this.cards.forEach(function (meta) {
+        var el = meta.element;
+        if (el && !el.classList.contains('is-maximized') && !el.classList.contains('is-minimized')) els.push(meta);
+      });
+      var box = function (m) {
+        var x = parseFloat(m.element.style.left) || 0, y = parseFloat(m.element.style.top) || 0;
+        return { x: x, y: y, r: x + m.element.offsetWidth, b: y + m.element.offsetHeight };
+      };
+      var overlap = false;
+      for (var i = 0; i < els.length && !overlap; i++) {
+        var a = box(els[i]);
+        for (var j = i + 1; j < els.length; j++) {
+          var c = box(els[j]);
+          if (a.x < c.r && c.x < a.r && a.y < c.b && c.y < a.b) { overlap = true; break; }
+        }
+      }
+      if (!overlap) { this._preAccessLayout = null; return false; }
+      var saved = [];
+      this.cards.forEach(function (meta) {
+        var el = meta.element;
+        if (el) saved.push({ meta: meta, x: parseFloat(el.style.left) || 0, y: parseFloat(el.style.top) || 0 });
+      });
+      this.arrangeCards(false);
+      saved.forEach(function (s) {
+        s.nx = parseFloat(s.meta.element.style.left) || 0;
+        s.ny = parseFloat(s.meta.element.style.top) || 0;
+      });
+      this._preAccessLayout = saved;
+      return true;
+    } else if (this._preAccessLayout) {
+      this._preAccessLayout.forEach(function (s) {
+        var el = s.meta.element;
+        if (!el || !el.isConnected) return;
+        var x = parseFloat(el.style.left) || 0, y = parseFloat(el.style.top) || 0;
+        if (Math.abs(x - s.nx) > 0.5 || Math.abs(y - s.ny) > 0.5) return; // the user moved it
+        el.style.left = s.x + 'px';
+        el.style.top = s.y + 'px';
+        s.meta.x = s.x;
+        s.meta.y = s.y;
+      });
+      this._preAccessLayout = null;
+      this.scheduleConnectorUpdate();
+    }
+    return false;
+  };
+
+  // Subscribe to switch changes; fn(on) runs after the class has changed. Returns an unsubscribe function.
+  SideviewEngine.prototype.onAccessChange = function (fn) {
+    var subs = this._accessSubs;
+    subs.push(fn);
+    return function () {
+      var i = subs.indexOf(fn);
+      if (i >= 0) subs.splice(i, 1);
+    };
+  };
+
+  // The zoom floor: 1.0 with the Accessible canvas on, else the normal option.
+  var ACCESS_MIN_SCALE = 1;
+  SideviewEngine.prototype.minScaleNow = function () {
+    return this.accessOn() ? Math.max(ACCESS_MIN_SCALE, this.options.minScale) : this.options.minScale;
+  };
+
+  // The card holding keyboard focus, else null.
+  SideviewEngine.prototype.focusedCard = function () {
+    var a = global.document && global.document.activeElement;
+    var c = a && a.closest ? a.closest('.sideview-card') : null;
+    return c && this.container.contains(c) ? c : null;
+  };
+
+  // Apply the zoom floor to the live panzoom (on: raise the scale around the focused card or the view
+  // centre; off: only lower the limit, the zoom stays).
+  SideviewEngine.prototype.applyZoomFloor = function (on) {
+    var pz = this.panzoom;
+    if (!pz || typeof pz.setMinScale !== 'function') return;
+    if (!on) { pz.setMinScale(this.options.minScale); return; }
+    var fc = this.focusedCard();
+    var r = (fc || this.container).getBoundingClientRect();
+    var s0 = pz.getScale ? pz.getScale() : null;
+    pz.setMinScale(this.minScaleNow(), { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 });
+    // The card grew with the switch (CSS): put its centre back where it was before the switch.
+    var a = this._accessAnchor;
+    this._accessAnchor = null;
+    if (fc && a && a.card === fc && s0 !== null && pz.getScale() !== s0 && pz.getPan && pz.pan) {
+      var r1 = fc.getBoundingClientRect(), p = pz.getPan();
+      pz.pan(p.x + a.x - (r1.left + r1.width / 2), p.y + a.y - (r1.top + r1.height / 2));
+    }
+  };
+
+  // Focus goes back to `back` after a dialog closes, unless it has left the canvas or lost its tab
+  // stop while the dialog was open (switch turned off): then, or if focus does not land, the canvas.
+  SideviewEngine.prototype.returnFocus = function (back) {
+    var c = this.container;
+    if (back && back !== c && back.focus && c.contains(back) && canTakeFocus(back)) {
+      back.focus();
+      if (document.activeElement === back) return;
+    }
+    try { c.focus({ preventScroll: true }); } catch (e) {}
+  };
 
   SideviewEngine.prototype.toggleShortcuts = function (show) {
     var self = this;
@@ -1521,12 +2142,12 @@ function sendToShiny(name, value) {
         existing.parentNode.removeChild(existing);
         var back = this._shortcutsReturnFocus;
         this._shortcutsReturnFocus = null;
-        if (back && back.focus && this.container.contains(back)) back.focus();
-        else { try { this.container.focus({ preventScroll: true }); } catch (e) {} }
+        this.returnFocus(back);
       }
       return false;
     }
     if (existing) return true;
+    if (this.access) this.access.cancelConnect();
     this._shortcutsReturnFocus = document.activeElement;
     var id = 'sv-shortcuts-title-' + (++shortcutsSeq);
     var rows = SHORTCUTS.map(function (row) {
@@ -1539,11 +2160,23 @@ function sendToShiny(name, value) {
       '<div class="sideview-shortcuts" role="dialog" aria-modal="true" aria-labelledby="' + id + '" tabindex="-1">' +
       '<div class="sideview-shortcuts-head"><span id="' + id + '">Keyboard shortcuts</span>' +
       '<button type="button" class="sideview-icon-btn" data-action="close-shortcuts" aria-label="Close shortcuts">' +
-      icon('close') + '</button></div><dl>' + rows + '</dl></div>';
+      icon('close') + '</button></div>' +
+      '<button type="button" class="sideview-shortcuts-switch" role="switch" data-sv-shortcuts-switch aria-checked="' +
+      (this.shortcutsOn() ? 'true' : 'false') + '"><span class="sideview-shortcuts-switch-track" aria-hidden="true"></span>' +
+      '<span>Keyboard shortcuts</span></button>' +
+      '<button type="button" class="sideview-shortcuts-switch" role="switch" data-sv-access-switch aria-checked="' +
+      (this.accessOn() ? 'true' : 'false') + '"><span class="sideview-shortcuts-switch-track" aria-hidden="true"></span>' +
+      '<span>Accessible canvas</span></button>' +
+      '<dl>' + rows + '</dl><div data-sv-access-keys-slot></div></div>';
+    var sw = scrim.querySelector('[data-sv-shortcuts-switch]');
+    sw.addEventListener('click', function () { self.setShortcuts(!self.shortcutsOn()); });
+    var asw = scrim.querySelector('[data-sv-access-switch]');
+    asw.addEventListener('click', function () { self.setAccess(!self.accessOn()); });
     scrim.addEventListener('click', function (e) {
       if (e.target === scrim) self.toggleShortcuts(false);
     });
     this.container.appendChild(scrim);
+    this.renderAccessKeys();
     var dialog = scrim.querySelector('.sideview-shortcuts');
     try { dialog.focus({ preventScroll: true }); } catch (e) { dialog.focus(); }
     return true;
@@ -1567,6 +2200,9 @@ function sendToShiny(name, value) {
     return ['button', 'checkbox', 'radio', 'range', 'color', 'submit', 'reset'].indexOf(type) < 0;
   }
 
+  // For sv-access.js: whether keys typed at `el` are text, not commands.
+  SideviewEngine.prototype.isTypingTarget = function (el) { return isTypingTarget(el); };
+
   // ---- card window controls -------------------------------------------------
 
   // Freeze a card's natural size inline after first layout so that resizing it
@@ -1582,9 +2218,81 @@ function sendToShiny(name, value) {
     card.classList.add('sv-sized');
   };
 
+  // The frozen size is always the default canvas's size: with the Accessible canvas on, cards are
+  // measured without it (one reflow), so switching it off gives back the default layout.
   SideviewEngine.prototype.freezeAllCardSizes = function () {
     var self = this;
+    var pending = false;
+    this.cards.forEach(function (meta) {
+      var c = meta.element;
+      if (c && !c.classList.contains('sv-sized') && !c.classList.contains('is-maximized') &&
+          !c.classList.contains('is-minimized')) pending = true;
+    });
+    if (!pending) return;
+    var cl = this.container.classList;
+    var access = !!(cl && cl.contains('sv-access'));
+    if (access) cl.remove('sv-access');
     this.cards.forEach(function (meta) { self.freezeCardSize(meta.element); });
+    if (access) cl.add('sv-access');
+  };
+
+  // The bottom-right corner (16 CSS px, scaled with the canvas) is the CSS resize handle.
+  var RESIZE_CORNER = 16;
+
+  SideviewEngine.prototype.beginCardResize = function (card, e) {
+    var r = card.getBoundingClientRect();
+    var zone = RESIZE_CORNER * (this.panzoom && this.panzoom.getScale ? this.panzoom.getScale() : 1);
+    if (e.clientX < r.right - zone || e.clientY < r.bottom - zone || e.clientX > r.right || e.clientY > r.bottom) return;
+    var start = {
+      card: card, w: card.offsetWidth, h: card.offsetHeight,
+      styleW: card.style.width, styleH: card.style.height, sized: card.classList.contains('sv-sized')
+    };
+    // With the switch on an auto-sized card is width/height: auto; the drag starts from the size shown.
+    if (this.accessOn()) {
+      card.style.width = start.w + 'px';
+      card.style.height = start.h + 'px';
+      card.classList.add('sv-sized');
+      card.setAttribute('data-sv-user-sized', 'pending');
+    }
+    this._cardResize = start;
+  };
+
+  SideviewEngine.prototype.endCardResize = function () {
+    var s = this._cardResize;
+    if (!s) return;
+    this._cardResize = null;
+    var card = s.card;
+    if (card.offsetWidth !== s.w || card.offsetHeight !== s.h) {
+      card.setAttribute('data-sv-user-sized', 'true');
+      card.classList.add('sv-sized');
+      this.scheduleConnectorUpdate();
+      return;
+    }
+    if (card.getAttribute('data-sv-user-sized') === 'pending') {
+      card.style.width = s.styleW;
+      card.style.height = s.styleH;
+      if (!s.sized) card.classList.remove('sv-sized');
+      card.removeAttribute('data-sv-user-sized');
+    }
+  };
+
+  // Row height of the card tables: taller rows for the 16 px text of the Accessible canvas.
+  var ROW_HEIGHT = 28;
+  var ACCESS_ROW_HEIGHT = 36;
+  SideviewEngine.prototype.rowHeightNow = function () {
+    return this.accessOn() ? ACCESS_ROW_HEIGHT : ROW_HEIGHT;
+  };
+
+  // The switch flipped: the CSS has already changed; re-render the tables at the new row
+  // height and move the splines to the ports' new places.
+  SideviewEngine.prototype.applyAccessLayout = function (on) {
+    var h = on ? ACCESS_ROW_HEIGHT : ROW_HEIGHT;
+    var tables = this.container.querySelectorAll('table');
+    for (var i = 0; i < tables.length; i++) {
+      var vt = tables[i]._virtualTable;
+      if (vt && vt.setRowHeight) vt.setRowHeight(h);
+    }
+    this.scheduleConnectorUpdate();
   };
 
   SideviewEngine.prototype.toggleMinimizeCard = function (card, btn) {
@@ -1605,6 +2313,7 @@ function sendToShiny(name, value) {
     }
     if (!minimized && card._virtualTable && card._virtualTable.render) card._virtualTable.render();
     this.scheduleConnectorUpdate();
+    this.scheduleSnapshot();
   };
 
   // Maximize moves the card out of the transformed viewport into the overlay
@@ -1733,6 +2442,7 @@ function sendToShiny(name, value) {
       this.svg.setAttribute('height', '100%');
       this.viewport.appendChild(this.svg);
     }
+    this.ensureMarkerDefs();
     // Invisible, wider copies of the splines sit below the cards so a spline
     // crossing a card never steals clicks from the card's own controls.
     this.hitSvg = this.viewport.querySelector('.sideview-connector-hitlayer');
@@ -1756,7 +2466,7 @@ function sendToShiny(name, value) {
         '<button class="sideview-btn" data-action="arrange-cards" title="Arrange cards in a grid">Arrange</button>',
         '<span class="sideview-toolbar-divider"></span>',
         '<button class="sideview-btn active" data-action="toggle-snap" title="Snap to Edge">Snap</button>',
-        '<button class="sideview-btn" data-action="suggest-mappings" title="Suggest Mappings across tables">Auto Map</button>',
+        // no Auto Map here: R computes the suggestions, so only the gadget toolbar (app_ui.R) has it
         '<button class="sideview-btn" data-action="toggle-drawer" title="Show or hide the drawer (D)">Drawer</button>',
         '<button class="sideview-btn" data-action="toggle-fullscreen" title="Toggle Fullscreen Canvas" aria-label="Toggle fullscreen canvas">' + icon('fullscreen') + ' <span class="sideview-btn-label">Fullscreen</span></button>'
       ].join('');
@@ -1837,8 +2547,8 @@ function sendToShiny(name, value) {
         '      </div>',
         '    </div>',
         '    <div class="sideview-chat-input-wrap">',
-        '      <input type="text" id="sideview-chat-input" class="sideview-chat-input" placeholder="Ask Copilot... (e.g. filter rows where age > 30)" />',
-        '      <button id="sideview-chat-send" class="sideview-btn sideview-btn-primary sideview-chat-send">Send</button>',
+        '      <input type="text" class="sideview-chat-input" placeholder="Ask Copilot... (e.g. filter rows where age > 30)" />',
+        '      <button class="sideview-btn sideview-btn-primary sideview-chat-send">Send</button>',
         '    </div>',
         '  </div>',
         '</div>',
@@ -1877,7 +2587,7 @@ function sendToShiny(name, value) {
 
     this.panzoom = global.Panzoom(this.viewport, {
       canvas: true,
-      minScale: this.options.minScale,
+      minScale: this.minScaleNow(),
       maxScale: this.options.maxScale,
       excludeClass: 'sideview-card',
       wheelRequiresModifier: this.options.mode === 'embedded'
@@ -1936,7 +2646,7 @@ function sendToShiny(name, value) {
         self.fitAll();
       } else if (action === 'arrange-cards') {
         self.arrangeCards(false);
-        self.fitAll({ maxScale: 1, minScale: READABLE_SCALE });
+        self.fitAll({ maxScale: 1, minScale: Math.max(READABLE_SCALE, self.minScaleNow()) });
       } else if (action === 'minimize-card') {
         var minCard = btn.closest('.sideview-card');
         if (minCard) self.toggleMinimizeCard(minCard, btn);
@@ -1949,6 +2659,13 @@ function sendToShiny(name, value) {
       } else if (action === 'toggle-drawer') {
         var drawer = self.container.querySelector('.sideview-drawer');
         if (drawer) drawer.classList.toggle('collapsed');
+      } else if (action === 'supp-merge') {
+        self.onSuppButton(btn);
+      } else if (action === 'supp-merge-target') {
+        self.closeActivePopover();
+        if (btn.dataset.suppCard && btn.dataset.suppParent) {
+          self.mergeSupp(btn.dataset.suppCard, btn.dataset.suppParent, btn.dataset.rdomain || null);
+        }
       } else if (action === 'export-codebook') {
         self.exportCodebook();
       } else if (action === 'open-search') {
@@ -1966,17 +2683,20 @@ function sendToShiny(name, value) {
         self.toggleFullscreen(btn);
       } else if (action === 'toggle-theme') {
         self.toggleTheme();
+      } else if (action === 'toggle-view') {
+        self.setView(self.view === 'list' ? 'canvas' : 'list');
       } else if (action === 'show-shortcuts') {
         self.toggleShortcuts(true);
       } else if (action === 'close-shortcuts') {
         self.toggleShortcuts(false);
       } else if (action === 'inject-script') {
         if (!self.sendToR('inject_script', { code: self.generatedCode }, 'Insert Script')) return;
+        self.announce('Code inserted.');
         if (self.shouldAutoClear()) {
           self.clearOperations(true);
-          self.showToast('Code inserted into script and operations cleared!', 'success');
+          self.showToast('Code inserted into script and operations cleared!', 'success', null, { silent: true });
         } else {
-          self.showToast('Code inserted into script! (Click Clear to reset)', 'success');
+          self.showToast('Code inserted into script! (Click Clear to reset)', 'success', null, { silent: true });
         }
       } else if (action === 'send-console') {
         if (!self.sendToR('send_console', { code: self.generatedCode }, 'Run Console')) return;
@@ -1989,20 +2709,27 @@ function sendToShiny(name, value) {
         self.showToast('Evaluating in R environment...', 'info');
       } else if (action === 'gadget-done') {
         self.showToast('Returning code to R...', 'success');
-        sendToShiny('sideview_done', { code: isNoCode(self.generatedCode) ? '' : self.generatedCode });
+        self.send('sideview_done', { code: isNoCode(self.generatedCode) ? '' : self.generatedCode });
       } else if (action === 'gadget-cancel') {
-        sendToShiny('sideview_cancel', { at: Date.now() });
+        self.send('sideview_cancel', { at: Date.now() });
       } else if (action === 'copy-code') {
-        if (navigator.clipboard && self.generatedCode) {
-          navigator.clipboard.writeText(self.generatedCode);
-          btn.textContent = 'Copied!';
-          setTimeout(function () { btn.textContent = 'Copy'; }, 1500);
-          if (self.shouldAutoClear()) {
-            self.clearOperations(true);
-            self.showToast('Code copied to clipboard and operations cleared!', 'success');
-          } else {
-            self.showToast('Code copied to clipboard! (Click Clear to reset)', 'info');
-          }
+        if (self.generatedCode) {
+          copyText(self.generatedCode, btn.parentNode).then(function (copied) {
+            if (!copied) {
+              // Nothing is cleared: the code is still needed.
+              self.showToast('Copy failed. Select the code and press Ctrl+C. Nothing was cleared.', 'error');
+              return;
+            }
+            self.announce('Code copied.');
+            btn.textContent = 'Copied!';
+            setTimeout(function () { btn.textContent = 'Copy'; }, 1500);
+            if (self.shouldAutoClear()) {
+              self.clearOperations(true);
+              self.showToast('Code copied to clipboard and operations cleared!', 'success', null, { silent: true });
+            } else {
+              self.showToast('Code copied to clipboard! (Click Clear to reset)', 'info', null, { silent: true });
+            }
+          });
         }
       } else if (action === 'pipeline-undo') {
         self.undoPipeline();
@@ -2015,7 +2742,7 @@ function sendToShiny(name, value) {
       } else if (action === 'apply-auto-clean') {
         var disc = self.lastDiscrepancy || {};
         var lastConn = self.connections.length > 0 ? self.connections[self.connections.length - 1] : null;
-        sendToShiny('apply_auto_clean', {
+        self.send('apply_auto_clean', {
           discrepancy: disc,
           from_table: disc.from_table || (lastConn ? lastConn.fromTable : 'df'),
           to_table: disc.to_table || (lastConn ? lastConn.toTable : null),
@@ -2079,7 +2806,7 @@ function sendToShiny(name, value) {
       if (tabName === 'discrepancy') self.renderJoinCheck();
       if (tabName === 'discrepancy' && self.connections.length > 0) {
         var lastConn = self.connections[self.connections.length - 1];
-        sendToShiny('discrepancy_check', {
+        self.send('discrepancy_check', {
           table1: lastConn.fromTable,
           col1: lastConn.fromCol,
           table2: lastConn.toTable,
@@ -2092,7 +2819,7 @@ function sendToShiny(name, value) {
 
     // Copilot Chat Submit Handling
     function submitCopilotChat() {
-      var chatInput = self.container.querySelector('#sideview-chat-input');
+      var chatInput = self.container.querySelector('.sideview-chat-input');
       var chatMessages = self.container.querySelector('.sideview-chat-messages');
       if (!chatInput) return;
       var msg = chatInput.value.trim();
@@ -2111,7 +2838,7 @@ function sendToShiny(name, value) {
 
       chatInput.value = '';
 
-      if (sendToShiny('send_copilot_chat', {
+      if (self.send('send_copilot_chat', {
         message: msg,
         current_code: self.generatedCode || ''
       })) {
@@ -2120,7 +2847,7 @@ function sendToShiny(name, value) {
     }
 
     this.container.addEventListener('click', function (e) {
-      if (e.target.closest('#sideview-chat-send') || e.target.closest('.sideview-chat-send')) {
+      if (e.target.closest('.sideview-chat-send')) {
         submitCopilotChat();
       }
 
@@ -2139,13 +2866,14 @@ function sendToShiny(name, value) {
         var bubble = insBtn.closest('.sideview-chat-bubble');
         var codeBlock = bubble ? bubble.querySelector('.sideview-chat-code') : null;
         if (codeBlock && codeBlock.textContent) {
-          sendToShiny('inject_script', { code: codeBlock.textContent.trim() });
+          self.send('inject_script', { code: codeBlock.textContent.trim() });
+          self.announce('Code inserted.');
         }
       }
     });
 
     this.container.addEventListener('keydown', function (e) {
-      if (e.target && e.target.id === 'sideview-chat-input' && e.key === 'Enter') {
+      if (e.target && e.target.classList && e.target.classList.contains('sideview-chat-input') && e.key === 'Enter') {
         e.preventDefault();
         submitCopilotChat();
       }
@@ -2162,7 +2890,7 @@ function sendToShiny(name, value) {
 
       var tableNames = Array.from(self.cards.values()).map(function (c) { return c.name; });
       if (self.aiBusy) return;
-      var sent = sendToShiny('run_ai_prompt', {
+      var sent = self.send('run_ai_prompt', {
         prompt: prompt,
         tables: tableNames
       });
@@ -2201,21 +2929,9 @@ function sendToShiny(name, value) {
         var cardId = cardEl ? cardEl.dataset.cardId : null;
         var colName = th.dataset.colName;
 
-        if (table && table._virtualTable) {
-          table._virtualTable.setColumnHighlight(colName, self.selectedColor);
-        } else if (table) {
-          var highlightClass = self.selectedColor === 'clear' ? '' : 'sv-highlight-' + self.selectedColor;
-          var allCellsInCol = table.querySelectorAll('tbody tr td:nth-child(' + (colIdx + 1) + ')');
+        if (table) self.highlightColumnIn(table, colIdx, colName, self.selectedColor);
 
-          allCellsInCol.forEach(function (cell) {
-            cell.className = cell.className.replace(/sv-highlight-\w+/g, '').replace('sideview-cell-highlight', '').trim();
-            if (highlightClass) {
-              cell.classList.add(highlightClass, 'sideview-cell-highlight');
-            }
-          });
-        }
-
-        sendToShiny('sideview_highlight_changed', {
+        self.send('sideview_highlight_changed', {
           card_id: cardId,
           col_name: colName,
           row_idx: null,
@@ -2240,7 +2956,7 @@ function sendToShiny(name, value) {
           }
         }
 
-        sendToShiny('sideview_highlight_changed', {
+        self.send('sideview_highlight_changed', {
           card_id: cellCard ? cellCard.dataset.cardId : null,
           col_name: thCol ? thCol.dataset.colName : null,
           row_idx: rawRowIdx,
@@ -2365,7 +3081,7 @@ function sendToShiny(name, value) {
         toTable: toCardName,
         toCol: toColName,
         toElement: targetPort,
-        type: 'left_join'
+        type: self.CLICK_JOIN_TYPE
       });
 
       self.showToast('Linked ' + fromTable + '.' + fromCol + ' ↔ ' + toCardName + '.' + toColName, 'success');
@@ -2502,6 +3218,18 @@ function sendToShiny(name, value) {
       document.addEventListener('mouseup', onColResizeUp);
     });
 
+    // A card sized by hand (the CSS resize corner) is marked data-sv-user-sized, so the
+    // Accessible canvas keeps its size while auto-sized cards grow with the larger text.
+    this.container.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0) return;
+      var card = e.target && e.target.closest ? e.target.closest('.sideview-card') : null;
+      if (!card || !self.container.contains(card) || card.classList.contains('is-maximized') ||
+          card.classList.contains('is-minimized') || card.getAttribute('data-sv-user-sized') === 'true') return;
+      self.beginCardResize(card, e);
+    });
+    this.listenGlobal(document, 'pointerup', function () { self.endCardResize(); });
+    this.listenGlobal(document, 'pointercancel', function () { self.endCardResize(); });
+
     // Pressing Escape cancels a draft connection, closes the filter popover,
     // or restores a maximized card (in that order).
     this.listenGlobal(document, 'keydown', function (e) {
@@ -2520,6 +3248,8 @@ function sendToShiny(name, value) {
         return;
       }
       if (self.closeActivePopover && self.closeActivePopover()) return;
+      // an open date-rule row closes and keeps the code as it was
+      if (self.ruleDraft && self.ownsKeyboard() && self.closeRuleRow()) return;
       var maxed = self.overlay ? self.overlay.querySelector('.sideview-card.is-maximized') : null;
       if (maxed) {
         self.toggleMaximizeCard(maxed, maxed.querySelector('[data-action="maximize-card"]'));
@@ -2544,6 +3274,7 @@ function sendToShiny(name, value) {
     this.listenGlobal(document, 'keydown', function (e) {
       if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
       if (isTypingTarget(e.target) || !self.ownsKeyboard()) return;
+      if (!self.shortcutsOn()) return;
       var k = e.key;
       var open = !!self.container.querySelector('.sideview-shortcuts-scrim');
       var rect = self.container.getBoundingClientRect();
@@ -2557,6 +3288,7 @@ function sendToShiny(name, value) {
       else if ((k === '-' || k === '_') && self.panzoom) self.panzoom.zoomToPoint(self.panzoom.getScale() * 0.8, centre);
       else if (k === 't' || k === 'T') self.toggleTheme();
       else if (k === 'm' || k === 'M') self.toggleMinimap();
+      else if (k === 'l' || k === 'L') self.toggleLabelsRow();
       else if (k === 'd' || k === 'D') {
         var drawerEl = self.container.querySelector('.sideview-drawer');
         if (drawerEl) drawerEl.classList.toggle('collapsed');
@@ -2614,7 +3346,7 @@ function sendToShiny(name, value) {
             if (port) port.dataset.colName = newName;
           }
           self.pipeline.add({ kind: 'rename', table: cardName, from: currentName, to: newName }, 'rename');
-          sendToShiny('column_renamed', {
+          self.send('column_renamed', {
             table: cardName,
             old_col: currentName,
             new_col: newName
@@ -2665,6 +3397,7 @@ function sendToShiny(name, value) {
     cardEl.className = 'sideview-card panzoom-exclude';
     cardEl.dataset.cardId = cardId;
     cardEl.dataset.cardName = cardName;
+    if (cardData.derived) cardEl.dataset.derived = 'true';
 
     // Positioning
     var hasPos = cardData.x != null || cardData.y != null;
@@ -2678,12 +3411,28 @@ function sendToShiny(name, value) {
     // Build Card Header
     var header = document.createElement('div');
     header.className = 'sideview-card-header';
-    var dimsText = cardData.dims ? cardData.dims[0] + ' × ' + cardData.dims[1] : '';
+    var dimsText = cardData.dims ? fmtCount(cardData.dims[0]) + ' × ' + fmtCount(cardData.dims[1]) : '';
+    // A lazy widget card holds a preview of a larger table: say so (the widget never has the rest).
+    var shownRows = previewRowCount(cardData.data);
+    var tableRowCount = cardData.totalRows != null ? Number(cardData.totalRows) : NaN;
+    var isLazyCard = !!cardData.lazy;
+    // A module card with `remote` is served whole by R (row windows, sorts, checks), however few rows it carries.
+    var isTruncated = !!cardData.truncated;
+    var isPreviewCard = (isLazyCard || isTruncated) && !cardData.remote;
+    if (isPreviewCard && shownRows != null && tableRowCount > shownRows) {
+      dimsText = previewBadgeText(shownRows, tableRowCount);
+    }
+    if (!isNaN(tableRowCount)) cardEl.dataset.tableRows = String(tableRowCount);
+    if (isLazyCard) cardEl.dataset.lazy = String(cardData.lazy);
+    if (isTruncated) cardEl.dataset.truncated = 'true';
+    if (cardData.codeRef) cardEl.dataset.codeRef = String(cardData.codeRef);
+    cardEl.dataset.rowsBasis = isPreviewCard ? 'preview' : 'full';
+    if ((isLazyCard || isTruncated) && shownRows != null) cardEl.dataset.previewRows = String(shownRows);
     header.innerHTML = [
       '<div class="sideview-card-title-group">',
       '  <span class="sideview-card-title">' + escapeHtml(cardName) + '</span>',
       '  <span class="sideview-badge sideview-badge-type">' + escapeHtml(cardData.type || 'grid') + '</span>',
-      dimsText ? '  <span class="sideview-badge">' + dimsText + '</span>' : '',
+      dimsText ? '  <span class="sideview-badge sideview-badge-dims">' + escapeHtml(dimsText) + '</span>' : '',
       '</div>',
       '<div class="sideview-card-actions">',
       '  <button class="sideview-icon-btn" data-action="maximize-card" title="Maximize card" aria-label="Maximize card" data-sv-icon="maximize">' + icon('maximize') + '</button>',
@@ -2700,6 +3449,7 @@ function sendToShiny(name, value) {
     if (cardData.type === 'grid' && cardData.data) {
       var table = document.createElement('table');
       table.className = 'sideview-table sideview-table-virtual';
+      ensureTableCaption(table, cardName);
 
       // Header row
       var thead = document.createElement('thead');
@@ -2712,7 +3462,8 @@ function sendToShiny(name, value) {
         th.dataset.colName = colName;
         var colType = colTypes[colName] || '';
         if (colType) th.dataset.colType = colType;
-        th.title = colType ? colName + ' (' + colType + ')' : colName;
+        var colLabel = cardData.col_labels && cardData.col_labels[colName];
+        th.title = colLabel ? String(colLabel) : (colType ? colName + ' (' + colType + ')' : colName);
         var safeName = escapeHtml(colName);
         th.innerHTML = [
           '<div class="col-header-wrap">',
@@ -2738,7 +3489,7 @@ function sendToShiny(name, value) {
 
       // Initialize VirtualTable for high-performance DOM viewport
       var vTable = new VirtualTable(table, {
-        rowHeight: 28,
+        rowHeight: self.rowHeightNow(),
         buffer: 10,
         data: cardData.data,
         colNames: colNames,
@@ -2760,15 +3511,63 @@ function sendToShiny(name, value) {
       body: body,
       x: initialX,
       y: initialY,
-      colLabels: cardData.col_labels || null
+      colLabels: cardData.col_labels || null,
+      colInexact: cardData.col_inexact === undefined ? null : cardData.col_inexact,
+      cdisc: cardData.cdisc || null,
+      derivedInputs: cardData.derived ? asArray(cardData.derived.inputs).map(String) : null
     };
     this.cards.set(cardId, cardMeta);
+    this.renderCdiscBadge(cardMeta);
+    this.syncLabelsRow(cardMeta);
 
     // Setup Drag and Drop
     this.setupCardDrag(cardEl, cardMeta);
 
     // Setup Synchronized Scroll
     this.setupScrollSync(cardMeta);
+    this.syncTableMeta();
+
+    // R pages the rest of a remote card: the preview is what the card holds.
+    if (cardData.remote && cardEl._virtualTable) {
+      if (!isNaN(tableRowCount)) cardEl.dataset.totalRows = String(tableRowCount);
+      cardMeta.virtualTable = cardEl._virtualTable;
+      this.attachRemoteRows(cardEl, cardId, cardName, cardEl._virtualTable);
+    }
+    this.observeCardSize(cardEl);
+    this.scheduleSnapshot();
+  };
+
+  /**
+   * Tell the pipeline which cards are lazy (arrow / duckdb) and how R names them, from the
+   * card's data-lazy / data-code-ref: the gadget's server-rendered attributes or the widget's JSON.
+   */
+  SideviewEngine.prototype.syncTableMeta = function () {
+    var self = this;
+    var meta = {};
+    this.cards.forEach(function (c) {
+      var d = (c.element && c.element.dataset) || {};
+      var vt = c.virtualTable || (c.element && c.element._virtualTable);
+      meta[c.name] = {
+        lazy: d.lazy || null, codeRef: d.codeRef || null,
+        // R class names; setTables maps them to kinds (Date, date-time, numeric, ...) for the date-rule check
+        kinds: (vt && vt.colTypes) || {},
+        // the card's column order, and whether its rows are only a preview the engine cannot check against R
+        columns: self.cardColNames(c.name),
+        partial: !self.hasR() && d.rowsBasis === 'preview'
+      };
+    });
+    this.pipeline.setTables(meta);
+    // a card came or went: the Merge into buttons name their targets on the canvas
+    this.refreshSuppButtons();
+    this.stackCardsChanged();
+    this.compareCardsChanged();
+    if (this.listView) this.listView.syncTables();
+    this.reconcileDerived();
+  };
+
+  /** 'arrow' | 'duckdb' when the table is lazy, else null. */
+  SideviewEngine.prototype.tableLazyKind = function (table) {
+    return this.pipeline.lazyKind(table);
   };
 
   /**
@@ -2878,11 +3677,12 @@ function sendToShiny(name, value) {
         document.removeEventListener(upType, onPointerUp);
         self.updateConnectors();
 
-        sendToShiny('sideview_card_moved', {
+        self.send('sideview_card_moved', {
           card_id: cardMeta.id,
           x: cardMeta.x,
           y: cardMeta.y
         });
+        self.scheduleSnapshot();
       }
 
       document.addEventListener(moveType, onPointerMove);
@@ -2906,9 +3706,10 @@ function sendToShiny(name, value) {
       var body = cardEl.querySelector('.sideview-card-body');
       var table = cardEl.querySelector('.sideview-table');
       var vTable = null;
+      if (table) ensureTableCaption(table, cardName);
       if (table && !table._virtualTable) {
         vTable = new VirtualTable(table, {
-          rowHeight: 28,
+          rowHeight: self.rowHeightNow(),
           buffer: 10
         });
         cardEl._virtualTable = table._virtualTable = vTable;
@@ -2921,12 +3722,46 @@ function sendToShiny(name, value) {
         body: body,
         virtualTable: vTable,
         x: parseFloat(cardEl.style.left) || 0,
-        y: parseFloat(cardEl.style.top) || 0
+        y: parseFloat(cardEl.style.top) || 0,
+        colLabels: parseJsonAttr(cardEl, 'data-col-labels'),
+        cdisc: parseJsonAttr(cardEl, 'data-cdisc')
       };
       self.cards.set(cardId, cardMeta);
+      self.renderCdiscBadge(cardMeta);
+      self.syncLabelsRow(cardMeta);
       self.setupCardDrag(cardEl, cardMeta);
       self.setupScrollSync(cardMeta);
     });
+    this.syncTableMeta();
+  };
+
+  /**
+   * The server lost the link to a lazy card's table and answers from its preview rows from
+   * now on: label the card that way and let its row windows follow the preview.
+   */
+  SideviewEngine.prototype.markCardPreview = function (cardId) {
+    var meta = this.cards.get(cardId);
+    var el = meta && meta.element;
+    if (!el || rowsBasis(el) === 'preview') return;
+    el.dataset.rowsBasis = 'preview';
+    var vt = el._virtualTable;
+    var shown = vt ? vt.totalRows : null;
+    var total = tableRows(el);
+    var badge = el.querySelector('.sideview-badge-dims');
+    if (badge && shown != null && total > shown) {
+      badge.textContent = previewBadgeText(shown, total);
+    }
+    // Sorted / filtered windows now come from the preview rows: refetch with its row count.
+    if (vt && vt.remote && shown != null) {
+      vt.remote.total = shown;
+      vt.resetRemote();
+    }
+    // Checks still waiting on the whole table are answered from the preview, and say so.
+    this.renderPipeline();
+    this.renderJoinCheck();
+    this.renderInspector();
+    // the list view's heading names the basis
+    if (this.listView && el.dataset.cardName !== undefined) this.listView.renderTable(meta.name);
   };
 
   /**
@@ -2938,7 +3773,7 @@ function sendToShiny(name, value) {
     var total = parseInt(cardEl.dataset ? cardEl.dataset.totalRows : '', 10);
     // Shiny.setInputValue only appears once the session connects, which is
     // after this runs; requests made before then are retried.
-    var hasShiny = typeof global.Shiny !== 'undefined';
+    var hasShiny = this.hasR();
     if (!hasShiny || isNaN(total) || total <= vTable.totalRows) return;
     vTable.onRemoteCount = function (count, fullTotal) {
       var f = vTable.currentFilter;
@@ -2947,7 +3782,7 @@ function sendToShiny(name, value) {
       }
     };
     vTable.enableRemote(cardId, total, function (req) {
-      return sendToShiny('sideview_rows_request', req);
+      return self.send('sideview_rows_request', req);
     });
   };
 
@@ -3021,6 +3856,9 @@ function sendToShiny(name, value) {
   /**
    * Field click-to-connect field mapping with SVG bezier curves
    */
+
+  // The join a click-to-connect creates (sv-access.js joins by keyboard with the same type).
+  SideviewEngine.prototype.CLICK_JOIN_TYPE = 'left_join';
   
   SideviewEngine.prototype.findPortElement = function (tableName, colName) {
     if (!tableName || !colName) return null;
@@ -3031,7 +3869,7 @@ function sendToShiny(name, value) {
   };
 
   SideviewEngine.prototype.requestSuggestedMappings = function (minConfidence) {
-    sendToShiny('request_suggested_mappings', {
+    this.send('request_suggested_mappings', {
       min_confidence: typeof minConfidence === 'number' ? minConfidence : 0.70
     });
   };
@@ -3068,9 +3906,36 @@ function sendToShiny(name, value) {
       candidates = suggestions.data;
     }
 
-    if (!candidates || candidates.length === 0) return;
+    if (!candidates || candidates.length === 0) {
+      this.showToast('No suggested joins found', 'info');
+      return;
+    }
 
+    // Auto Map compares the rows on the canvas: for a lazy card, its preview only.
+    var names = [];
     candidates.forEach(function (c) {
+      [c.from_table || c.fromTable || c.table1, c.to_table || c.toTable || c.table2].forEach(function (n) {
+        if (n && names.indexOf(n) < 0) names.push(n);
+      });
+    });
+    var mapNote = basisNoteText(previewParts(self, names));
+    if (mapNote) self.showToast('Suggested joins: ' + mapNote.charAt(0).toLowerCase() + mapNote.slice(1) + '.', 'info');
+
+    // Rule rows (a `group`, e.g. "cdisc:adae~ae") are drawn and accepted as one key set.
+    var groups = {};
+    var groupOrder = [];
+    var heuristic = [];
+    candidates.forEach(function (c) {
+      if (c && c.group) {
+        if (!groups[c.group]) { groups[c.group] = []; groupOrder.push(c.group); }
+        groups[c.group].push(c);
+      } else {
+        heuristic.push(c);
+      }
+    });
+    groupOrder.forEach(function (g) { self.renderSuggestedGroup(g, groups[g]); });
+
+    heuristic.forEach(function (c) {
       var fromTable = c.from_table || c.fromTable || c.table1;
       var fromCol = c.from_col || c.fromCol || c.col1;
       var toTable = c.to_table || c.toTable || c.table2;
@@ -3100,6 +3965,7 @@ function sendToShiny(name, value) {
       var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
       path.setAttribute('class', 'sideview-connector-path sideview-spline-suggested dashMove');
       path.dataset.suggested = 'true';
+      path.setAttribute('marker-end', 'url(#' + self.markerId('hollow') + ')');
       path.dataset.fromTable = fromTable;
       path.dataset.fromCol = fromCol;
       path.dataset.toTable = toTable;
@@ -3107,9 +3973,12 @@ function sendToShiny(name, value) {
       path.dataset.confidence = String(confidence);
 
       var confPct = Math.round(confidence * 100);
+      var pairNote = basisNoteText(previewParts(self, [fromTable, toTable]));
+      if (pairNote) path.dataset.basis = 'preview';
       var titleEl = document.createElementNS('http://www.w3.org/2000/svg', 'title');
       titleEl.textContent = 'Suggested join: ' + fromTable + '.' + fromCol + ' ↔ ' + toTable + '.' + toCol +
-        ' (' + confPct + '% confidence)' + (reason ? ' - ' + reason : '') + '\nClick to accept';
+        ' (' + confPct + '% confidence)' + (reason ? ' - ' + reason : '') +
+        (pairNote ? '\n' + pairNote : '') + '\nClick to accept';
       path.appendChild(titleEl);
 
       path.addEventListener('click', function (e) {
@@ -3158,6 +4027,240 @@ function sendToShiny(name, value) {
     self.updateConnectors();
   };
 
+  var CDISC_KIND_LABELS = {
+    trace: 'ADaM to SDTM trace',
+    subject: 'subject key',
+    visit: 'visit key'
+  };
+
+  // One CDISC key set: a dashed path per key, accepted together as a single join.
+  SideviewEngine.prototype.renderSuggestedGroup = function (groupId, rows) {
+    var self = this;
+    var pairs = [];
+    rows.forEach(function (c) {
+      var ft = c.from_table || c.fromTable || c.table1;
+      var fc = c.from_col || c.fromCol || c.col1;
+      var tt = c.to_table || c.toTable || c.table2;
+      var tc = c.to_col || c.toCol || c.col2;
+      if (ft && fc && tt && tc) pairs.push({ fromTable: ft, fromCol: fc, toTable: tt, toCol: tc });
+    });
+    if (!pairs.length) return;
+
+    var fromTable = pairs[0].fromTable;
+    var toTable = pairs[0].toTable;
+    pairs = pairs.filter(function (p) { return p.fromTable === fromTable && p.toTable === toTable; });
+    // a SUPP-- group (from the SUPP card to its parent) is a merge, not a join
+    var isSupp = rows[0].kind === 'supp';
+
+    // Keys already connected (either direction) are not offered again.
+    pairs = pairs.filter(function (p) {
+      return isSupp || !self.connections.some(function (conn) {
+        return (conn.fromTable === p.fromTable && conn.fromCol === p.fromCol &&
+                conn.toTable === p.toTable && conn.toCol === p.toCol) ||
+               (conn.fromTable === p.toTable && conn.fromCol === p.toCol &&
+                conn.toTable === p.fromTable && conn.toCol === p.fromCol);
+      });
+    });
+    if (!pairs.length) return;
+
+    // An existing join in the opposite direction decides: the new keys follow it.
+    var opposite = !isSupp && (self.connections.some(function (conn) {
+      return conn.fromTable === toTable && conn.toTable === fromTable;
+    }) || (self.pipeline.steps || []).some(function (s) {
+      return s.kind === 'join' && s.table === toTable && s.right === fromTable;
+    }));
+    if (opposite) {
+      var t = fromTable; fromTable = toTable; toTable = t;
+      pairs = pairs.map(function (p) {
+        return { fromTable: p.toTable, fromCol: p.toCol, toTable: p.fromTable, toCol: p.fromCol };
+      });
+    }
+
+    var resolved = [];
+    for (var i = 0; i < pairs.length; i++) {
+      var p1 = self.findPortElement(pairs[i].fromTable, pairs[i].fromCol);
+      var p2 = self.findPortElement(pairs[i].toTable, pairs[i].toCol);
+      if (!p1 || !p2) {
+        if (typeof console !== 'undefined' && console.warn) {
+          console.warn('[Sideview] suggested group "' + groupId + '" dropped: no port for ' +
+            (!p1 ? pairs[i].fromTable + '.' + pairs[i].fromCol : pairs[i].toTable + '.' + pairs[i].toCol));
+        }
+        return;
+      }
+      resolved.push({ pair: pairs[i], p1: p1, p2: p2 });
+    }
+
+    var kind = rows[0].kind || null;
+    var cols = pairs.map(function (p) {
+      return p.fromCol === p.toCol ? p.fromCol : p.fromCol + '=' + p.toCol;
+    }).join(', ');
+    var titleText = isSupp
+      ? 'Suggested CDISC merge: ' + fromTable + ' into ' + toTable + ' (one column per QNAM). Click to merge'
+      : 'Suggested CDISC join: ' + fromTable + ' to ' + toTable + ' by ' + cols +
+        (kind && CDISC_KIND_LABELS[kind] ? ' (' + CDISC_KIND_LABELS[kind] + ')' : '') +
+        '. Click to accept';
+
+    var members = [];
+    var accepted = false;
+
+    function accept(e) {
+      if (e) { e.stopPropagation(); e.preventDefault(); }
+      if (accepted) return;
+      accepted = true;
+      members.forEach(function (m) {
+        if (m.parentNode) m.parentNode.removeChild(m);
+      });
+      self.suggestedConnections = self.suggestedConnections.filter(function (s) {
+        return members.indexOf(s.path) < 0;
+      });
+      pruneHitPaths(self);
+      if (isSupp) {
+        // the merge check decides; its reply adds the supp step (never a join)
+        self.mergeSupp(fromTable, toTable, null);
+        return;
+      }
+      self.addConnections(resolved.map(function (r) {
+        var c1 = r.p1.closest('.sideview-card');
+        var c2 = r.p2.closest('.sideview-card');
+        return {
+          fromCard: c1 ? c1.dataset.cardId : r.pair.fromTable,
+          fromTable: r.pair.fromTable,
+          fromCol: r.pair.fromCol,
+          fromElement: r.p1,
+          toCard: c2 ? c2.dataset.cardId : r.pair.toTable,
+          toTable: r.pair.toTable,
+          toCol: r.pair.toCol,
+          toElement: r.p2,
+          type: 'left_join'
+        };
+      }));
+      self.showToast('Accepted CDISC join: ' + fromTable + ' to ' + toTable + ' by ' + cols, 'success');
+    }
+
+    resolved.forEach(function (r) {
+      var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('class',
+        'sideview-connector-path sideview-spline-suggested sideview-spline-suggested-cdisc dashMove');
+      path.dataset.suggested = 'true';
+      path.setAttribute('marker-end', 'url(#' + self.markerId('hollow') + ')');
+      path.dataset.group = groupId;
+      if (kind) path.dataset.kind = kind;
+      path.dataset.fromTable = r.pair.fromTable;
+      path.dataset.fromCol = r.pair.fromCol;
+      path.dataset.toTable = r.pair.toTable;
+      path.dataset.toCol = r.pair.toCol;
+      path.dataset.confidence = '1';
+      var titleEl = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+      titleEl.textContent = titleText;
+      path.appendChild(titleEl);
+      path.addEventListener('click', accept);
+      self.svg.appendChild(path);
+      attachHitPath(self, path);
+      members.push(path);
+      self.suggestedConnections.push({
+        path: path,
+        group: groupId,
+        fromTable: r.pair.fromTable,
+        fromCol: r.pair.fromCol,
+        fromElement: r.p1,
+        toTable: r.pair.toTable,
+        toCol: r.pair.toCol,
+        toElement: r.p2,
+        confidence: 1,
+        reason: 'CDISC rule'
+      });
+    });
+  };
+
+  /** Marker ids are per engine so two canvases on one page never share a <marker>. */
+  SideviewEngine.prototype.markerId = function (kind) {
+    return 'sv-mk-' + this._engSeq + '-' + kind;
+  };
+
+  /** One solid (accepted) and one hollow (suggested) arrowhead in the connector svg. Their shapes are
+   *  hidden by CSS and shown only under .sv-access and forced-colors, so the default canvas is unchanged. */
+  SideviewEngine.prototype.ensureMarkerDefs = function () {
+    if (!this.svg || this.svg.querySelector('defs.sideview-marker-defs')) return;
+    var NS = 'http://www.w3.org/2000/svg';
+    var defs = document.createElementNS(NS, 'defs');
+    defs.setAttribute('class', 'sideview-marker-defs');
+    ['solid', 'hollow'].forEach(function (kind) {
+      var m = document.createElementNS(NS, 'marker');
+      m.setAttribute('id', this.markerId(kind));
+      m.setAttribute('viewBox', '0 0 14 14');
+      m.setAttribute('refX', '12');
+      m.setAttribute('refY', '7');
+      m.setAttribute('markerWidth', '14');
+      m.setAttribute('markerHeight', '14');
+      m.setAttribute('markerUnits', 'userSpaceOnUse');
+      m.setAttribute('orient', 'auto');
+      var shape = document.createElementNS(NS, 'path');
+      shape.setAttribute('d', 'M1,1 L13,7 L1,13 Z');
+      shape.setAttribute('class', 'sideview-marker-shape sideview-marker-' + kind);
+      m.appendChild(shape);
+      defs.appendChild(m);
+    }, this);
+    this.svg.insertBefore(defs, this.svg.firstChild);
+  };
+
+  /** The dash pattern of a new join: the lowest of 0..5 that no live join uses. With nothing removed that
+   *  is join order; state restore re-adds joins in saved order, so it reproduces the saved patterns. More
+   *  than six live joins wrap by the number of live connections. */
+  SideviewEngine.prototype.nextJoinPattern = function () {
+    var used = {}, live = this.connections || [];
+    for (var i = 0; i < live.length; i++) {
+      var pv = live[i].path && live[i].path.dataset ? live[i].path.dataset.svPat : null;
+      if (pv !== null && pv !== undefined) used[pv] = true;
+    }
+    for (var n = 0; n < 6; n++) if (!used[n]) return n;
+    return live.length % 6;
+  };
+
+  SideviewEngine.prototype.decorateAccepted = function (path, pat) {
+    path.dataset.svPat = String(pat);
+    path.setAttribute('marker-end', 'url(#' + this.markerId('solid') + ')');
+  };
+
+  /** Several connections that belong together (a CDISC key set): one undo step, one
+   *  `column_mapped` per key. Each item is shaped like addConnection's connData. */
+  SideviewEngine.prototype.addConnections = function (list) {
+    var self = this;
+    if (!list || !list.length) return;
+    var pat = this.nextJoinPattern();  // one pattern for the whole key set
+    list.forEach(function (connData) {
+      self._connSeq = (self._connSeq || 0) + 1;
+      var connId = 'conn_' + Date.now() + '_' + self._connSeq;
+      var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('class', 'sideview-connector-path');
+      path.dataset.connId = connId;
+      self.decorateAccepted(path, pat);
+      var titleEl = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+      titleEl.textContent = 'Click to disconnect ' + connData.fromCol + ' ↔ ' + connData.toCol;
+      path.appendChild(titleEl);
+      self.svg.appendChild(path);
+      attachHitPath(self, path);
+      self.connections.push(Object.assign({ id: connId, path: path }, connData));
+    });
+    this.updateConnectors();
+
+    this.joinCheckStepId = null;
+    var first = list[0];
+    var type = first.type || 'left_join';
+    this.pipeline.addJoinKeys(first.fromTable, first.toTable, list.map(function (c) {
+      return { left: c.fromCol, right: c.toCol };
+    }), type);
+
+    list.forEach(function (c) {
+      self.send('column_mapped', {
+        from_table: c.fromTable,
+        from_col: c.fromCol,
+        to_table: c.toTable,
+        to_col: c.toCol,
+        join_type: c.type || type
+      });
+    });
+  };
+
   SideviewEngine.prototype.addConnection = function (connData) {
     var self = this;
     this._connSeq = (this._connSeq || 0) + 1;
@@ -3166,6 +4269,7 @@ function sendToShiny(name, value) {
     var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     path.setAttribute('class', 'sideview-connector-path');
     path.dataset.connId = connId;
+    this.decorateAccepted(path, this.nextJoinPattern());
 
     var titleEl = document.createElementNS('http://www.w3.org/2000/svg', 'title');
     titleEl.textContent = 'Click to disconnect ' + connData.fromCol + ' ↔ ' + connData.toCol;
@@ -3185,12 +4289,690 @@ function sendToShiny(name, value) {
     this.pipeline.addJoinKey(connData.fromTable, connData.toTable,
       connData.fromCol, connData.toCol, connData.type || 'left_join');
 
-    sendToShiny('column_mapped', {
+    self.send('column_mapped', {
       from_table: connData.fromTable,
       from_col: connData.fromCol,
       to_table: connData.toTable,
       to_col: connData.toCol,
       join_type: connData.type || 'left_join'
+    });
+  };
+
+  // ---- derived cards: the rows behind a check count, as a card (D1) ---------------------------------
+  // R builds the card (derive_request -> sideview_card_add, carrying `derived`); the browser keeps the derive
+  // step that writes it. reconcileDerived() is the one place that keeps cards and steps in line.
+
+  function stableJson(v) {
+    if (v === null || v === undefined) return 'null';
+    if (Array.isArray(v)) return '[' + v.map(stableJson).join(',') + ']';
+    if (typeof v === 'object') {
+      return '{' + Object.keys(v).sort().filter(function (k) { return v[k] !== undefined && v[k] !== null; })
+        .map(function (k) { return JSON.stringify(k) + ':' + stableJson(v[k]); }).join(',') + '}';
+    }
+    return JSON.stringify(v);
+  }
+
+  // A stack's fixes in one order (the order they were ticked in does not make another table).
+  function sortedFixes(fixes) {
+    var k = function (f) { return f ? JSON.stringify([String(f.action), String(f.column), String(f.to)]) : ''; };
+    return asArray(fixes).slice().sort(function (a, b) { return k(a) < k(b) ? -1 : k(a) > k(b) ? 1 : 0; });
+  }
+
+  // The args that make two derived tables the same one: side, RDOMAIN, key pairs, the rule, a stack's fixes and its
+  // id column (R stores the default id column, source, which a request leaves out).
+  function deriveArgsKey(args) {
+    args = args || {};
+    // a join's pairs are {x, y}; a compare's key is a list of plain column names
+    var by = asArray(args.by).map(function (p) {
+      if (typeof p === 'string') return p;
+      return p ? String(p.x) + '\u0001' + String(p.y) : '';
+    });
+    var idCol = args.id_col && String(args.id_col) !== 'source' ? String(args.id_col) : null;
+    return JSON.stringify([args.side || null, args.rdomain || null, by, stableJson(args.rule),
+      stableJson(asArray(args.fixes).length ? sortedFixes(args.fixes) : null), idCol]);
+  }
+
+  /** The name of a derived card that already holds what `rec` ({op, inputs, args}) would build, or null. */
+  SideviewEngine.prototype.derivedCardFor = function (rec) {
+    var self = this;
+    var ins = asArray(rec.inputs).map(String).join('\u0001');
+    var key = deriveArgsKey(rec.args);
+    var made = this._deriveSig[JSON.stringify([rec.op, asArray(rec.inputs).map(String), stableJson(rec.args)])];
+    if (made && this.cardMetaByName(made)) return made;
+    var found = null;
+    this.pipeline.steps.forEach(function (s) {
+      if (found || s.kind !== 'derive' || s.op !== rec.op) return;
+      if (asArray(s.inputs).map(String).join('\u0001') !== ins || deriveArgsKey(s.args) !== key) return;
+      if (self.cardMetaByName(s.table)) found = s.table;
+    });
+    return found;
+  };
+
+  var DERIVE_PENDING_MS = 30000;
+
+  /**
+   * A request R never answers (it drops a malformed one without a reply) would wait for ever and block the same
+   * request: pending entries older than 30 s are dropped by a timer that runs only while some are pending.
+   */
+  SideviewEngine.prototype.sweepDerivePending = function () {
+    var self = this;
+    if (this._derivePendTimer) return;
+    this._derivePendTimer = setInterval(function () {
+      var now = Date.now();
+      Object.keys(self.derivePending).forEach(function (k) {
+        if (now - (self.derivePending[k].t || 0) > DERIVE_PENDING_MS) delete self.derivePending[k];
+      });
+      if (!Object.keys(self.derivePending).length) { clearInterval(self._derivePendTimer); self._derivePendTimer = null; }
+    }, 5000);
+  };
+
+  /**
+   * Open the rows behind a check count as a card: zoom to the card when it is already on the canvas
+   * (never a second one), else ask R. The card, when it comes, brings the derive step with it.
+   */
+  SideviewEngine.prototype.requestDerive = function (offer) {
+    var self = this;
+    if (!offer || typeof offer.op !== 'string' || !Array.isArray(offer.inputs)) return false;
+    var rec = { op: offer.op, inputs: offer.inputs.map(String), args: offer.args || {} };
+    var have = this.derivedCardFor(rec);
+    if (have) {
+      var m = this.cardMetaByName(have);
+      this.zoomToCard(m.element);
+      this.announce('Table ' + have + ' is already on the canvas.');
+      return true;
+    }
+    var sig = JSON.stringify([rec.op, rec.inputs, stableJson(rec.args)]);
+    var waiting = Object.keys(this.derivePending).some(function (k) { return self.derivePending[k].sig === sig; });
+    if (waiting) return true;
+    this._deriveSeq += 1;
+    var id = 'dv' + this._deriveSeq + '_' + Date.now().toString(36);
+    this.derivePending[id] = { op: rec.op, inputs: rec.inputs, args: rec.args, sig: sig, offer: true, t: Date.now() };
+    this.sweepDerivePending();
+    if (!this.send('derive_request', { id: id, op: rec.op, inputs: rec.inputs, args: rec.args })) {
+      delete this.derivePending[id];
+      this.showToast('The R session is not connected.', 'warning');
+      return false;
+    }
+    return true;
+  };
+
+  /** The buttons of a check report, one per offer; the offers stay in a per-render map, not in the DOM. */
+  SideviewEngine.prototype.deriveOffersHtml = function (offers) {
+    var self = this;
+    if (!Array.isArray(offers)) return '';
+    var n = 0;
+    var items = offers.filter(function (o) {
+      return o && typeof o.op === 'string' && Array.isArray(o.inputs) && typeof o.label === 'string';
+    }).map(function (o) {
+      n += 1;
+      var id = 'o' + n;
+      self._deriveOffers[id] = o;
+      return '<button type="button" class="sideview-derive-btn" data-action="derive-open" data-offer-id="' + id + '">' +
+        escapeHtml(o.label) + '</button>';
+    });
+    if (!items.length) return '';
+    return '<div class="sideview-derive-offers" role="group" aria-label="Open the rows behind these counts as a card">' +
+      items.join('') + '</div>';
+  };
+
+  var DERIVE_GAP = 24;
+
+  /**
+   * A top-left for a card of w x h next to `anchor` (a card meta): the nearest spot, to the right first, that
+   * overlaps no other card. `selfEl` is left out of the test.
+   */
+  SideviewEngine.prototype.freeSpotNear = function (anchor, w, h, selfEl) {
+    var self = this;
+    var rects = [];
+    this.cards.forEach(function (m) {
+      var el = m.element;
+      if (!el || el === selfEl) return;
+      var hg = self._hiddenGeom && self._hiddenGeom[m.id];
+      var l = parseFloat(el.style.left) || 0, t = parseFloat(el.style.top) || 0;
+      rects.push({ l: l, t: t, r: l + (el.offsetWidth || (hg && hg.w) || 340), b: t + (el.offsetHeight || (hg && hg.h) || 260) });
+    });
+    var free = function (x, y) {
+      for (var i = 0; i < rects.length; i++) {
+        var r = rects[i];
+        if (x < r.r + DERIVE_GAP && x + w + DERIVE_GAP > r.l && y < r.b + DERIVE_GAP && y + h + DERIVE_GAP > r.t) return false;
+      }
+      return true;
+    };
+    var ael = anchor && anchor.element;
+    var al = ael ? (parseFloat(ael.style.left) || 0) : 40;
+    var at = ael ? (parseFloat(ael.style.top) || 0) : 60;
+    var ar = ael ? al + (ael.offsetWidth || 340) : 40;
+    var px = ar + DERIVE_GAP, py = at;
+    var step = 40;
+    for (var k = 0; k <= 80; k++) {
+      var ring = [];
+      for (var dx = -k; dx <= k; dx++) {
+        for (var dy = -k; dy <= k; dy++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== k) continue;
+          var x = px + dx * step, y = py + dy * step;
+          if (x < 0 || y < 0) continue;
+          ring.push({ x: x, y: y, d: dx * dx + dy * dy });
+        }
+      }
+      ring.sort(function (a, b) { return a.d - b.d; });
+      for (var i = 0; i < ring.length; i++) if (free(ring[i].x, ring[i].y)) return { x: ring[i].x, y: ring[i].y };
+    }
+    var right = 0;
+    rects.forEach(function (r) { right = Math.max(right, r.r); });
+    return { x: right + DERIVE_GAP, y: py };
+  };
+
+  /** Put a derived card where an opened state left it, else next to its first input where nothing overlaps. */
+  SideviewEngine.prototype.placeDerivedCard = function (meta) {
+    var el = meta.element;
+    var geo = this._pendingGeo[meta.name];
+    if (geo) {
+      delete this._pendingGeo[meta.name];
+      this.restoreCardGeometry(meta, geo);
+      return;
+    }
+    var inputs = meta.derivedInputs || [];
+    var anchor = inputs.length ? this.cardMetaByName(String(inputs[0])) : null;
+    var spot = this.freeSpotNear(anchor, el.offsetWidth || 340, el.offsetHeight || 260, el);
+    el.style.left = spot.x + 'px';
+    el.style.top = spot.y + 'px';
+    meta.x = spot.x;
+    meta.y = spot.y;
+    delete el.dataset.autoPlace;
+  };
+
+  /** Remove a derived card whose step is gone or not live, and tell R to forget what it holds for it. */
+  SideviewEngine.prototype.dropDerivedCard = function (name) {
+    if (!this.cardMetaByName(name)) return;
+    this.removeCard(name);
+    this._forgot[name] = Date.now();
+    this.send('derive_forget', { name: name });
+    this.announce('Table ' + name + ' removed.');
+  };
+
+  /**
+   * Keep derived cards and derive steps in line (decision 6). A derived card with no live step goes (its input
+   * was replaced or removed, or its step was undone); a live step with no card is asked of R (an opened
+   * state, redo, the inputs coming back). One loop, and a flag keeps it from running inside itself.
+   */
+  SideviewEngine.prototype.reconcileDerived = function () {
+    if (this._reconciling || this._annDestroyed || !this.pipeline) return;
+    this._reconciling = true;
+    try {
+      var self = this;
+      var p = this.pipeline;
+      var sig = [];
+      this.cards.forEach(function (m) { sig.push(m.id + ':' + m.name); });
+      sig = sig.join('|');
+      if (sig !== this._cardSig) { this._cardSig = sig; this._deriveFailed = {}; }
+      for (var guard = 0; guard < 100; guard++) {
+        var gone = null;
+        this.cards.forEach(function (m) {
+          if (gone || !m.element || !m.element.dataset || m.element.dataset.derived !== 'true') return;
+          var any = p.steps.some(function (s) { return s.kind === 'derive' && s.table === m.name; });
+          if (any) m.hadStep = true;
+          if (m.hadStep && !p.deriveFor(m.name)) gone = m.name;
+        });
+        if (!gone) break;
+        this.dropDerivedCard(gone);
+      }
+      if (!this._constructed || !this.hasR()) return;
+      var delayed = false;
+      p.steps.slice().forEach(function (s) {
+        if (s.kind !== 'derive') return;
+        var table = s.table;
+        var ins = asArray(s.inputs).map(String);
+        var present = ins.every(function (n) { return !!self.cardMetaByName(n); });
+        // R removed this table (its input went, or it could not rebuild it): R will not build it again until an
+        // input has left the canvas and come back, so no request goes out before that
+        var rr = self._rRemoved[table];
+        if (self.cardMetaByName(table)) { delete self._rRemoved[table]; return; }
+        if (rr) {
+          if (!present) { self._rRemoved[table] = 'seen'; return; }
+          if (rr === true) return;
+          delete self._rRemoved[table];
+        }
+        if (!p.deriveLive(s)) return;
+        if (self._deriveFailed[table] || self._deriveSkip[table]) return;
+        if (!present) return;
+        if (Object.keys(self.derivePending).some(function (k) { return self.derivePending[k].table === table; })) return;
+        // a card dropped a moment ago is forgotten by R in the same flush: ask again after it
+        if (self._forgot[table] && Date.now() - self._forgot[table] < 250) { delayed = true; return; }
+        self._deriveSeq += 1;
+        var id = 'dv' + self._deriveSeq + '_' + Date.now().toString(36);
+        self.derivePending[id] = { op: s.op, inputs: ins, args: s.args || {}, table: table, t: Date.now() };
+        self.sweepDerivePending();
+        if (!self.send('derive_request', { id: id, op: s.op, inputs: ins, args: s.args || {}, name: table })) {
+          delete self.derivePending[id];
+        }
+      });
+      if (delayed && !this._reconTimer) {
+        this._reconTimer = setTimeout(function () {
+          self._reconTimer = null;
+          self.reconcileDerived();
+        }, 300);
+      }
+    } finally {
+      this._reconciling = false;
+    }
+  };
+
+  // the derive ops whose step is written from R's plan, so a card R rebuilt refits its step's args
+  var REFIT_DERIVE_OPS = { stack: 1, compare_added: 1, compare_removed: 1, compare_changed: 1 };
+
+  /** A derived card came from R: its derive step (when this browser asked), its saved place, the announcement. */
+  SideviewEngine.prototype.derivedArrived = function (data, pend, known) {
+    var P = global.SideviewPipeline;
+    var card = data.card;
+    var name = String(card.name);
+    var d = card.derived || {};
+    delete this._deriveSkip[name];
+    if (data.request_id !== undefined && data.request_id !== null) delete this.derivePending[String(data.request_id)];
+    if (pend && pend.sig) this._deriveSig[pend.sig] = name;
+    var has = this.pipeline.steps.some(function (s) { return s.kind === 'derive' && s.table === name; });
+    if (pend && !has) {
+      if (pend.offer) {
+        this.pipeline.add(P.deriveStep(name, d.op || pend.op, asArray(d.inputs).length ? d.inputs : pend.inputs, d.args || pend.args), 'derive');
+      } else {
+        // asked for by a step that is gone since (undo, a cleared or opened workspace): the late card goes, no step comes back
+        this.dropDerivedCard(name);
+        return;
+      }
+    } else if (has && REFIT_DERIVE_OPS[d.op] && d.args && P) {
+      // a stack or compare step from an opened state, rebuilt by R from the data as they are now: the step takes
+      // R's plan, or $code() would be written from the saved one (a SUPP or join step keeps its args, as before)
+      var dstep = this.pipeline.steps.filter(function (s) { return s.kind === 'derive' && s.table === name; })[0];
+      if (dstep && dstep.op === d.op) {
+        var fresh = P.deriveStep(name, d.op, asArray(d.inputs).length ? d.inputs : dstep.inputs, d.args);
+        this.pipeline.refit(dstep.id, { inputs: fresh.inputs, args: fresh.args, key: fresh.key });
+      }
+    }
+    var meta = this.cardMetaByName(name);
+    if (meta && pend && pend.offer) {
+      var self = this;
+      requestAnimationFrame(function () { if (!self._annDestroyed && self.cardMetaByName(name) === meta) self.zoomToCard(meta.element); });
+    }
+    if (known && !pend) return;
+    var n = card.dims && card.dims[0];
+    var rows = n === undefined || n === null ? '' : ', ' + fmtCount(n) + (Number(n) === 1 ? ' row' : ' rows');
+    this.announce('Table ' + name + ' added' + rows + '.');
+  };
+
+  /** R refused (or could not build) a derived card. */
+  SideviewEngine.prototype.derivedFailed = function (data) {
+    var id = data && data.id !== undefined && data.id !== null ? String(data.id) : '';
+    var pend = this.derivePending[id];
+    delete this.derivePending[id];
+    if (pend && pend.table) this._deriveFailed[pend.table] = true;
+    var msg = data && data.error ? String(data.error) : 'The derived table could not be opened.';
+    this.showToast(msg, 'danger');
+    this.announce(msg, { assertive: true });
+  };
+
+  // ---- cards, state and highlights driven from R (a module's proxy) -------------
+
+  SideviewEngine.prototype.cardMetaByName = function (name) {
+    var found = null;
+    this.cards.forEach(function (m) { if (m.name === name) found = m; });
+    return found;
+  };
+
+  function warnNoCard(name) {
+    if (typeof console !== 'undefined' && console.warn) {
+      console.warn('[Sideview] no card named "' + name + '"');
+    }
+  }
+
+  // The port element of a column, found without building a selector from table text.
+  function portOf(meta, col) {
+    var ports = meta.element.querySelectorAll('.sideview-col-port');
+    for (var i = 0; i < ports.length; i++) {
+      if (ports[i].dataset && ports[i].dataset.colName === col) return ports[i];
+    }
+    return null;
+  }
+
+  /** A card sent by R: placed to the right of the others unless it brings a position. */
+  SideviewEngine.prototype.addCardFromR = function (card) {
+    if (!card || !card.name) return;
+    // R re-sends every card on each ready: a name already on the canvas is refreshed, not doubled
+    if (this.cardMetaByName(card.name)) { this.replaceCard(card); return; }
+    var data = Object.assign({}, card);
+    if (!data.type && data.data) data.type = 'grid';
+    if (!data.id || this.cards.has(data.id)) {
+      var n = this.cards.size + 1;
+      while (this.cards.has('card_r' + n)) n++;
+      data.id = 'card_r' + n;
+    }
+    var placed = data.x != null || data.y != null;
+    if (!placed && data.derived && this.cards.size) {
+      // a derived card goes next to its first input; freeSpotNear() settles it once it is measured
+      var inMeta = this.cardMetaByName(String(asArray(data.derived.inputs)[0]));
+      var inEl = inMeta && inMeta.element;
+      data.x = inEl ? (parseFloat(inEl.style.left) || 0) + (inEl.offsetWidth || 340) + 24 : 40;
+      data.y = inEl ? (parseFloat(inEl.style.top) || 0) : 60;
+      placed = true;
+      data._svDerivedPlace = true;
+    } else if (!placed && this.cards.size) {
+      var right = 0;
+      this.cards.forEach(function (m) {
+        var el = m.element;
+        right = Math.max(right, (parseFloat(el.style.left) || 0) + (el.offsetWidth || 340));
+      });
+      data.x = right + 24;
+      data.y = 60;
+      placed = true;
+    }
+    this.addCard(data, this.cards.size);
+    var meta = this.cards.get(data.id);
+    if (meta && placed) delete meta.element.dataset.autoPlace;
+    if (meta && data._svDerivedPlace) this.placeDerivedCard(meta);
+    this.scheduleConnectorUpdate();
+  };
+
+  // Take a connection off the canvas only: the join step is disabled by the pipeline, and R
+  // is not told (the work did not change, the data under it did).
+  SideviewEngine.prototype.dropConnectionVisually = function (conn) {
+    var i = this.connections.indexOf(conn);
+    if (i < 0) return;
+    if (conn.path && conn.path.parentNode) conn.path.parentNode.removeChild(conn.path);
+    this.connections.splice(i, 1);
+    pruneHitPaths(this);
+  };
+
+  // Undo and redo change the join steps, not the canvas: take the splines of a key the steps no longer
+  // have off the canvas, and draw again the ones they have back. R is not told (as dropConnectionVisually).
+  // Only a pipeline made of join steps is followed: replaced by code (AI, Copilot) it has no keys to read.
+  SideviewEngine.prototype.syncSplinesToJoins = function () {
+    var self = this;
+    var steps = this.pipeline.steps || [];
+    if (steps.some(function (s) { return s.kind === 'custom'; })) return;
+    var want = {};
+    steps.forEach(function (s) {
+      if (s.kind !== 'join') return;
+      (s.by || []).forEach(function (p) { want[JSON.stringify([s.table, s.right, p.left, p.right])] = s; });
+    });
+    var have = {};
+    this.connections.slice().forEach(function (c) {
+      var k = JSON.stringify([c.fromTable, c.toTable, c.fromCol, c.toCol]);
+      if (!want[k]) self.dropConnectionVisually(c); else have[k] = true;
+    });
+    Object.keys(want).forEach(function (k) {
+      if (have[k]) return;
+      var a = JSON.parse(k);
+      var from = self.findPortElement(a[0], a[2]);
+      var to = self.findPortElement(a[1], a[3]);
+      if (!from || !to) return;
+      var fromCard = from.closest('.sideview-card'), toCard = to.closest('.sideview-card');
+      self._connSeq = (self._connSeq || 0) + 1;
+      var connId = 'conn_' + Date.now() + '_' + self._connSeq;
+      var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('class', 'sideview-connector-path');
+      path.dataset.connId = connId;
+      self.decorateAccepted(path, self.nextJoinPattern());
+      var titleEl = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+      titleEl.textContent = 'Click to disconnect ' + a[2] + ' ↔ ' + a[3];
+      path.appendChild(titleEl);
+      self.svg.appendChild(path);
+      attachHitPath(self, path);
+      self.connections.push({
+        id: connId, path: path,
+        fromCard: fromCard.dataset.cardId, fromTable: a[0], fromCol: a[2], fromElement: from,
+        toCard: toCard.dataset.cardId, toTable: a[1], toCol: a[3], toElement: to,
+        type: want[k].type || 'left_join'
+      });
+    });
+    this.updateConnectors();
+  };
+
+  // What a refresh or removal invalidates: join checks and column profiles are rebuilt on demand.
+  SideviewEngine.prototype.resetDataCaches = function () {
+    this.pipeline.clearJoinChecks();
+    this.joinDiag = {};
+    this.joinDiagPending = {};
+    this.colProfiles = {};
+    this.colProfilePending = {};
+    this.joinCheckStepId = null;
+    this.renderPipeline();
+    this.renderJoinCheck();
+    this.renderInspector();
+  };
+
+  function stepsPhrase(n) { return n + ' step' + (n === 1 ? '' : 's') + ' disabled'; }
+
+  /**
+   * Rebuild a card from new data under the same name, keeping where it is and how big, and the
+   * header sort / filter and highlights on columns that are still there.
+   * Steps that need a column the new data lacks are disabled; splines on a dropped column go.
+   * Returns { disabled, missing }, or null when no card has that name.
+   */
+  SideviewEngine.prototype.replaceCard = function (cardData) {
+    var name = cardData && cardData.name;
+    var meta = this.cardMetaByName(name);
+    if (!meta) { warnNoCard(name); return null; }
+    // a merge check on this card is out of date: it is asked again (with the plan) when the pipeline renders
+    this.forgetSuppChecks(name);
+    var el = meta.element;
+    if (el.classList.contains('is-maximized')) {
+      this.toggleMaximizeCard(el, el.querySelector('[data-action="maximize-card"]'));
+    }
+    var minimized = el.classList.contains('is-minimized');
+    var geo = {
+      x: parseFloat(el.style.left) || 0,
+      y: parseFloat(el.style.top) || 0,
+      width: el.style.width || '',
+      height: minimized ? (el._svRestoreHeight || '') : (el.style.height || ''),
+      sized: el.classList.contains('sv-sized'),
+      userSized: el.dataset.svUserSized === 'true',
+      auto: el.dataset.autoPlace
+    };
+    var oldVt = el._virtualTable;
+    var view = cardViewOf(el);
+    var oldColumns = [];
+    el.querySelectorAll('.sideview-col-port').forEach(function (port) {
+      if (port.dataset && port.dataset.colName !== undefined) oldColumns.push(port.dataset.colName);
+    });
+    var highlights = [];
+    if (oldVt && oldVt.highlightedColumns) {
+      oldVt.highlightedColumns.forEach(function (color, col) { highlights.push([col, color]); });
+    }
+    if (oldVt && oldVt.destroy) oldVt.destroy();
+    if (this._cardResizeObserver) this._cardResizeObserver.unobserve(el);
+    if (el.parentNode) el.parentNode.removeChild(el);
+    this.syncScrollCards.delete(meta.id);
+
+    // R rebuilds a derived card under the same name with a new id: the card takes it (rows requests and
+    // CDISC updates name cards by id); a joint on the old id follows
+    var newId = meta.id;
+    if (cardData.id && cardData.id !== meta.id && !this.cards.has(cardData.id)) {
+      newId = String(cardData.id);
+      this.cards.delete(meta.id);
+      if (this._hiddenGeom) delete this._hiddenGeom[meta.id];
+      this.connections.forEach(function (c) {
+        if (c.fromCard === meta.id) c.fromCard = newId;
+        if (c.toCard === meta.id) c.toCard = newId;
+      });
+    }
+    var data = Object.assign({}, cardData, { id: newId, x: geo.x, y: geo.y });
+    if (!data.type && data.data) data.type = 'grid';
+    var hadStep = meta.hadStep;
+    this.addCard(data, 0);
+    var next = this.cards.get(newId);
+    if (hadStep) next.hadStep = true;
+    var nel = next.element;
+    if (geo.width) nel.style.width = geo.width;
+    if (geo.height) nel.style.height = geo.height;
+    if (geo.sized) nel.classList.add('sv-sized');
+    if (geo.userSized) nel.dataset.svUserSized = 'true';
+    if (geo.auto === undefined) delete nel.dataset.autoPlace;
+    if (minimized) this.toggleMinimizeCard(nel, nel.querySelector('[data-action="minimize-card"]'));
+
+    var columns = Object.keys(cardData.data || {});
+    var nvt = nel._virtualTable;
+    if (nvt) {
+      highlights.forEach(function (h) { if (columns.indexOf(h[0]) >= 0) nvt.highlightedColumns.set(h[0], h[1]); });
+      if (highlights.length) nvt.render();
+    }
+
+    // Splines: drop those on a column that is gone; point the rest at the new ports.
+    var self = this;
+    this.connections.slice().forEach(function (c) {
+      var touchesFrom = c.fromTable === name, touchesTo = c.toTable === name;
+      if (!touchesFrom && !touchesTo) return;
+      if ((touchesFrom && columns.indexOf(c.fromCol) < 0) || (touchesTo && columns.indexOf(c.toCol) < 0)) {
+        self.dropConnectionVisually(c);
+        return;
+      }
+      if (touchesFrom) c.fromElement = portOf(next, c.fromCol) || c.fromElement;
+      if (touchesTo) c.toElement = portOf(next, c.toCol) || c.toElement;
+    });
+
+    var out = this.pipeline.disableMissing(name, columns, oldColumns);
+    // R rebuilt a derived card from the new data and recomputed its plan (a SUPP merge's IDVARs, key kinds):
+    // the derive step takes it, or $code() would compose the old plan against the new rows
+    if (cardData.derived && global.SideviewPipeline) {
+      var dd = cardData.derived;
+      var fresh = global.SideviewPipeline.deriveStep(name, dd.op, dd.inputs, dd.args);
+      var dstep = this.pipeline.steps.filter(function (st) { return st.kind === 'derive' && st.table === name; })[0];
+      if (dstep) this.pipeline.refit(dstep.id, { op: fresh.op, inputs: fresh.inputs, args: fresh.args, key: fresh.key });
+    }
+    // The header sort / filter stays on the card where its column is still there and its step was not disabled.
+    var self2 = this;
+    var offIds = {};
+    out.disabled.forEach(function (d) { offIds[d.id] = true; });
+    var stillOn = function (kind, col) {
+      return !self2.pipeline.steps.some(function (st) {
+        if (!offIds[st.id] || st.table !== name || st.kind !== kind) return false;
+        return kind === 'arrange'
+          ? (st.cols || []).some(function (c) { return c && c.col === col; })
+          : (st.condCols || []).indexOf(col) >= 0;
+      });
+    };
+    var keepSort = view.sorts.filter(function (v) { return columns.indexOf(v.col) >= 0 && stillOn('arrange', v.col); })[0];
+    var keepFilter = view.filters.filter(function (v) { return columns.indexOf(v.col) >= 0 && stillOn('filter', v.col); })[0];
+    if (keepSort || keepFilter) this.applyCardView(nel, keepSort, keepFilter);
+    this.resetDataCaches();
+    if (out.disabled.length) {
+      this.showToast(name + ' refreshed: ' + stepsPhrase(out.disabled.length) +
+        ' (' + out.missing.join(', ') + ' not found)', 'warning');
+    }
+    this.scheduleConnectorUpdate();
+    this.scheduleSnapshot();
+    return out;
+  };
+
+  /** Take a card off the canvas; its steps and joins are disabled, not deleted. */
+  SideviewEngine.prototype.removeCard = function (name) {
+    var meta = this.cardMetaByName(name);
+    if (!meta) { warnNoCard(name); return null; }
+    this.forgetSuppChecks(name);
+    var self = this;
+    this.connections.slice().forEach(function (c) {
+      if (c.fromTable === name || c.toTable === name) self.dropConnectionVisually(c);
+    });
+    var el = meta.element;
+    // keyboard focus and a keyboard connect on this card move on before it goes
+    if (this.access) this.access.cardRemoving(el);
+    if (el.classList.contains('is-maximized')) {
+      this.toggleMaximizeCard(el, el.querySelector('[data-action="maximize-card"]'));
+    }
+    var vt = el._virtualTable;
+    if (vt && vt.destroy) vt.destroy();
+    if (this._cardResizeObserver) this._cardResizeObserver.unobserve(el);
+    if (el.parentNode) el.parentNode.removeChild(el);
+    this.cards.delete(meta.id);
+    this.syncScrollCards.delete(meta.id);
+    this.syncTableMeta();
+
+    var out = this.pipeline.disableMissing(name, null);
+    this.resetDataCaches();
+    if (out.disabled.length) {
+      this.showToast(name + ' removed: ' + stepsPhrase(out.disabled.length), 'warning');
+    }
+    this.scheduleConnectorUpdate();
+    this.scheduleSnapshot();
+    return out;
+  };
+
+  /** Highlight a column of a table the way a header click does (one swatch colour). */
+  SideviewEngine.prototype.highlightColumnIn = function (table, colIdx, colName, color) {
+    if (table._virtualTable) {
+      table._virtualTable.setColumnHighlight(colName, color);
+      return;
+    }
+    var cls = color === 'clear' ? '' : 'sv-highlight-' + color;
+    var cells = table.querySelectorAll('tbody tr td:nth-child(' + (colIdx + 1) + ')');
+    cells.forEach(function (cell) {
+      cell.className = cell.className.replace(/sv-highlight-\w+/g, '').replace('sideview-cell-highlight', '').trim();
+      if (cls) cell.classList.add(cls, 'sideview-cell-highlight');
+    });
+  };
+
+  /**
+   * Set the highlighted columns of a card from R: those listed (and present) take the selected
+   * swatch, or blue when none is selected or it is "clear"; any other column is unhighlighted.
+   */
+  SideviewEngine.prototype.highlightColumns = function (name, cols) {
+    var meta = this.cardMetaByName(name);
+    if (!meta) { warnNoCard(name); return; }
+    var table = meta.element.querySelector('.sideview-table');
+    if (!table) return;
+    var color = (this.selectedColor && this.selectedColor !== 'clear') ? this.selectedColor : 'blue';
+    var want = asArray(cols).map(String);
+    var ths = table.querySelectorAll('thead th');
+    for (var i = 0; i < ths.length; i++) {
+      var col = ths[i].dataset.colName;
+      if (col === undefined) continue;
+      this.highlightColumnIn(table, ths[i].cellIndex !== undefined ? ths[i].cellIndex : i, col,
+        want.indexOf(col) >= 0 ? color : 'clear');
+    }
+  };
+
+  // ---- module readiness and snapshot -------------------------------------------
+
+  // Tell R this canvas is on the page (it answers with its cards). Shiny.setInputValue appears
+  // only once the session connects: retry until then.
+  SideviewEngine.prototype.sendReady = function (attempt) {
+    var self = this;
+    if (this._destroyed) return;
+    if (this.send('sideview_ready', { nonce: Date.now() })) return;
+    if (attempt >= 120 || !this.container.isConnected) return;
+    setTimeout(function () { self.sendReady(attempt + 1); }, 250);
+  };
+
+  // A card resized by hand (CSS resize) changes the saved view: report it, debounced.
+  SideviewEngine.prototype.observeCardSize = function (cardEl) {
+    if (typeof this.options.ns !== 'string' || typeof global.ResizeObserver !== 'function') return;
+    var self = this;
+    if (!this._cardResizeObserver) {
+      this._cardResizeObserver = new global.ResizeObserver(function () { self.scheduleSnapshot(); });
+    }
+    this._cardResizeObserver.observe(cardEl);
+  };
+
+  var SNAPSHOT_DELAY = 300;
+
+  /** Module only: send the pipeline, code and workspace to R once changes have settled. */
+  SideviewEngine.prototype.scheduleSnapshot = function () {
+    if (typeof this.options.ns !== 'string' || !this._constructed || this._destroyed) return;
+    var self = this;
+    if (this._snapshotTimer) clearTimeout(this._snapshotTimer);
+    this._snapshotTimer = setTimeout(function () {
+      self._snapshotTimer = null;
+      self.sendSnapshot();
+    }, SNAPSHOT_DELAY);
+  };
+
+  SideviewEngine.prototype.sendSnapshot = function () {
+    if (this.container.isConnected === false) return;
+    var code = this.pipeline.compose();
+    var names = [];
+    this.cards.forEach(function (m) { names.push(m.name); });
+    this.send('sideview_snapshot', {
+      code: isNoCode(code) ? '' : code,
+      pipeline: JSON.stringify(this.pipeline.steps),
+      state: JSON.stringify(this.getState()),
+      cards: names
     });
   };
 
@@ -3221,7 +5003,7 @@ function sendToShiny(name, value) {
     this.pipeline.removeJoinKey(conn.fromTable, conn.toTable, conn.fromCol, conn.toCol);
 
     this.showToast('Disconnected ' + conn.fromCol + ' ↔ ' + conn.toCol, 'info');
-    sendToShiny('column_disconnected', {
+    self.send('column_disconnected', {
       conn_id: connId,
       from_table: conn.fromTable,
       from_col: conn.fromCol,
@@ -3391,12 +5173,13 @@ function sendToShiny(name, value) {
 
     // 4. Reset generated code and drawer UI
     this.resetDrawerCode();
+    this.listHook('refresh');
 
     // 5. Notify user if not silent
     if (!silent) {
       this.showToast('Tidyverse operations and connectors cleared.', 'info');
     }
-    sendToShiny('clear_operations', { timestamp: Date.now() });
+    self.send('clear_operations', { timestamp: Date.now() });
   };
 
   // ---- drawer: tabs, pipeline view, builders --------------------------------
@@ -3413,7 +5196,14 @@ function sendToShiny(name, value) {
     { id: 'discrepancy', label: 'Discrepancy' },
     { id: 'chat', label: 'Copilot' }
   ];
-  var BUILDER_TABS = { filter: 1, arrange: 1, mutate: 1, recode: 1, summarise: 1 };
+  var BUILDER_TABS = { filter: 1, arrange: 1, mutate: 1, recode: 1, summarise: 1, stack: 1, compare: 1 };
+  // Stack and Compare are R's checks: their tabs exist only when an R session backs the engine
+  function drawerTabsFor(engine) {
+    if (!engine.hasR()) return DRAWER_TABS;
+    var out = DRAWER_TABS.slice();
+    out.splice(6, 0, { id: 'stack', label: 'Stack' }, { id: 'compare', label: 'Compare' });
+    return out;
+  }
   var TAB_ALIASES = { join: 'pipeline', copilot: 'chat' };
 
   function arrangeKey(table) { return JSON.stringify(['arrange', table]); }
@@ -3425,14 +5215,14 @@ function sendToShiny(name, value) {
     var tabs = drawer.querySelector('.sideview-drawer-tabs');
     if (tabs) {
       tabs.setAttribute('role', 'tablist');
-      tabs.innerHTML = DRAWER_TABS.map(function (t, i) {
+      tabs.innerHTML = drawerTabsFor(this).map(function (t, i) {
         return '<button type="button" class="sideview-drawer-tab' + (i === 0 ? ' active' : '') +
           '" data-tab="' + t.id + '" role="tab" aria-selected="' + (i === 0) + '">' + t.label + '</button>';
       }).join('');
     }
     var content = drawer.querySelector('.sideview-drawer-content');
     if (!content) return;
-    DRAWER_TABS.forEach(function (t) {
+    drawerTabsFor(this).forEach(function (t) {
       if (content.querySelector('[data-pane="' + t.id + '"]')) return;
       var pane = document.createElement('div');
       pane.className = 'sideview-tab-pane sideview-' + t.id + '-pane' + (BUILDER_TABS[t.id] ? ' sideview-builder-pane' : '');
@@ -3451,6 +5241,8 @@ function sendToShiny(name, value) {
         '<button type="button" class="sideview-icon-btn" data-action="pipeline-redo" title="Redo (Ctrl+Y)" aria-label="Redo">' + icon('redo') + '</button>',
         '<label class="sideview-pipe-choice">Pipe <select class="sideview-pipe-select" aria-label="Pipe operator">',
         '<option value="%&gt;%">%&gt;%</option><option value="|&gt;">|&gt;</option></select></label>',
+        '<label class="sideview-code-choice">Code <select class="sideview-code-select" aria-label="Code style">',
+        '<option value="dplyr">dplyr</option><option value="pharmaverse">pharmaverse</option></select></label>',
         '<span class="sideview-step-count" aria-live="polite"></span>'
       ].join('');
       var list = document.createElement('ol');
@@ -3490,11 +5282,430 @@ function sendToShiny(name, value) {
   };
 
   SideviewEngine.prototype.undoPipeline = function () {
-    if (this.pipeline.undo()) this.showToast('Undid last pipeline change', 'info');
+    if (this.pipeline.undo()) this.showToast('Undid last pipeline change', 'info', null, { silent: true });
   };
 
   SideviewEngine.prototype.redoPipeline = function () {
-    if (this.pipeline.redo()) this.showToast('Redid pipeline change', 'info');
+    if (this.pipeline.redo()) this.showToast('Redid pipeline change', 'info', null, { silent: true });
+  };
+
+  // ---- the date-rule row and Strict on a join step ----------------------------------
+
+  var RULE_SHAPE_CHOICES = [
+    ['none', 'No rule'], ['between', 'Between'], ['window', 'Window'],
+    ['before', 'Nearest before'], ['after', 'Nearest after'], ['overlaps', 'Overlaps']
+  ];
+  var RULE_PICK_KINDS = { 'Date': 1, 'date-time': 1, 'numeric': 1 };
+  var STRICT_TITLE = 'Add relationship and unmatched checks from the join check';
+  var NEAREST_TOAST = 'Nearest-match rules need a left, inner, semi or anti join: switched to left join.';
+
+  function isNearestShape(shape) { return shape === 'before' || shape === 'after'; }
+
+  /** A table's column-to-kind map as the pipeline holds it ({} for an unknown table). */
+  SideviewEngine.prototype.tableKinds = function (name) {
+    var t = this.pipeline.tables[name];
+    return (t && t.kinds) || {};
+  };
+
+  /** The join-type select, the rule button and the Strict checkbox of a join step. */
+  SideviewEngine.prototype.joinOptionsHtml = function (s) {
+    var P = global.SideviewPipeline;
+    var p = this.pipeline;
+    var nearest = !!s.rule && isNearestShape(s.rule.shape);
+    var sel = '<select class="sideview-step-jointype" aria-label="Join type">' +
+      P.JOIN_TYPES.map(function (j) {
+        var off = nearest && (j === 'right_join' || j === 'full_join');
+        return '<option value="' + j + '"' + (j === s.type ? ' selected' : '') + (off ? ' disabled' : '') + '>' +
+          j.replace('_join', '') + '</option>';
+      }).join('') + '</select>';
+    var open = !!this.ruleDraft && this.ruleDraft.stepId === s.id;
+    var bad = !!s.rule && !!p.joinRuleProblem(s);
+    var btn = '<button type="button" class="sideview-step-rule' + (s.rule ? ' has-rule' : '') + (open ? ' is-open' : '') +
+      (bad ? ' is-invalid' : '') + '" data-step-action="rule" aria-label="Date rule" title="Date rule" aria-expanded="' +
+      (open ? 'true' : 'false') + '">' + icon('calendar') +
+      (bad ? '<span class="sideview-step-rule-label is-invalid">Rule needs fixing</span>' : '') + '</button>';
+    // Columns: which right-table columns the join brings in (a semi or anti join brings none)
+    var colsBtn = '';
+    if (s.type !== 'semi_join' && s.type !== 'anti_join') {
+      var tr = p.tables[s.right];
+      var known = tr && tr.columns ? p.columnsBefore(s.right, tr.columns) : null;
+      var copen = this.colsOpen === s.id;
+      colsBtn = '<button type="button" class="sideview-step-cols' + (Array.isArray(s.cols) ? ' has-cols' : '') +
+        (copen ? ' is-open' : '') + '" data-step-action="cols" aria-label="Columns from ' + escapeHtml(s.right) +
+        '" aria-expanded="' + (copen ? 'true' : 'false') + '"' +
+        (known ? '' : ' disabled title="' + escapeHtml(s.right + ' has steps that change its columns') + '"') +
+        '>Columns</button>';
+    }
+    // Strict is greyed (and keeps its flag) where the join check's arguments would not hold
+    var applies = p.strictApplies(s);
+    var strict = '<label class="sideview-step-strict-label"><input type="checkbox" class="sideview-step-strict"' +
+      (s.strict ? ' checked' : '') +
+      (applies.ok ? ' title="' + STRICT_TITLE + '"' : ' disabled title="' + escapeHtml(applies.reason) + '"') +
+      ' aria-label="Strict" /> Strict</label>';
+    return '<div class="sideview-step-joinopts">' + sel + btn + colsBtn + strict + '</div>';
+  };
+
+  /**
+   * The Columns picker: a heading with the count, All / None, and one box per column the join may
+   * bring in. o = {right, table, columns, ticked: string[] | null, locked, already, idPrefix}: `columns`
+   * are the right table's non-key columns, `ticked` the chosen ones (null: all), `locked` the rule's
+   * columns (always ticked, never changeable), `already` the ones `table` has. `o.attrs` is an optional,
+   * already escaped attribute string for the root (data-step-id, data-form). Every table-derived text is
+   * escaped; the box carries its column in data-col.
+   */
+  SideviewEngine.prototype.colsPickerHtml = function (o) {
+    var cols = asArray(o.columns), locked = asArray(o.locked), already = asArray(o.already);
+    var ticked = Array.isArray(o.ticked) ? o.ticked : null;
+    var on = function (c) { return ticked === null || ticked.indexOf(c) >= 0 || locked.indexOf(c) >= 0; };
+    var k = cols.filter(on).length;
+    var hid = String(o.idPrefix || 'sideview-cols') + '-heading';
+    var html = '<div class="sideview-cols-row" role="group" aria-labelledby="' + escapeHtml(hid) + '"' +
+      (o.attrs ? ' ' + o.attrs : '') + '>' +
+      '<span class="sideview-cols-heading" id="' + escapeHtml(hid) + '">' +
+      escapeHtml('Columns from ' + o.right + ' (' + k + ' of ' + cols.length + ')') + '</span>' +
+      '<button type="button" class="sideview-cols-btn" data-cols-action="all" ' +
+      'title="Every column, including ones a later data cut adds">All</button>' +
+      '<button type="button" class="sideview-cols-btn" data-cols-action="none">None</button>' +
+      '<span class="sideview-cols-break"></span>';
+    cols.forEach(function (c) {
+      var lock = locked.indexOf(c) >= 0;
+      html += '<label class="sideview-cols-item"><input type="checkbox" class="sideview-cols-box" data-col="' +
+        escapeHtml(c) + '"' + (on(c) ? ' checked' : '') + (lock ? ' disabled' : '') + ' />' +
+        '<span class="sideview-cols-name">' + escapeHtml(c) + '</span>' +
+        (lock ? '<span class="sideview-cols-note"> (used by the date rule)</span>' : '') +
+        (already.indexOf(c) >= 0 ? '<span class="sideview-cols-note"> (already in ' + escapeHtml(o.table) + ')</span>' : '') +
+        '</label>';
+    });
+    return html + '</div>';
+  };
+
+  /** The right table's non-key columns for a join step, from its card and steps (null: not known). */
+  SideviewEngine.prototype.colsFacts = function (s) {
+    var P = global.SideviewPipeline, p = this.pipeline;
+    var tr = p.tables[s.right];
+    var known = tr && tr.columns ? p.columnsBefore(s.right, tr.columns) : null;
+    if (!known) return null;
+    var keys = (s.by || []).map(function (b) { return b.right; });
+    var locked = [];
+    if (s.rule) {
+      P.ruleSlots(s.rule.shape).forEach(function (sl) {
+        var c = s.rule[sl.slot];
+        if (sl.side === 'y' && typeof c === 'string' && c && locked.indexOf(c) < 0) locked.push(c);
+      });
+    }
+    var columns = known.filter(function (c) { return keys.indexOf(c) < 0; });
+    var before = p.knownColumnsBefore(s) || [];
+    return {
+      columns: columns,
+      locked: locked.filter(function (c) { return columns.indexOf(c) >= 0; }),
+      ticked: p.effectiveCols(s),
+      already: columns.filter(function (c) { return before.indexOf(c) >= 0; })
+    };
+  };
+
+  /** The open Columns picker of a join step ('' when it is closed or the columns are not known). */
+  SideviewEngine.prototype.colsRowHtml = function (s) {
+    if (this.colsOpen !== s.id) return '';
+    var f = this.colsFacts(s);
+    if (!f) return '';
+    return this.colsPickerHtml({
+      right: s.right, table: s.table, columns: f.columns, ticked: f.ticked, locked: f.locked,
+      already: f.already, idPrefix: 'sideview-cols-' + s.id, attrs: 'data-step-id="' + escapeHtml(s.id) + '"'
+    });
+  };
+
+  /** Open the Columns picker of a join step, or close it when it is open (the rule row closes). */
+  SideviewEngine.prototype.toggleColsRow = function (id) {
+    var step = this.pipeline.find(id);
+    if (!step || step.kind !== 'join') return;
+    if (this.colsOpen === id) {
+      this.colsOpen = null;
+      this.renderPipeline();
+      this.focusRuleControl(id, '.sideview-step-cols');
+      return;
+    }
+    this.colsOpen = id;
+    this.ruleDraft = null;
+    this.renderPipeline();
+    this.focusColsOpen(id);
+  };
+
+  /** Focus the first box a person can change (a rule's column is locked), else the All button. */
+  SideviewEngine.prototype.focusColsOpen = function (id) {
+    var root = this.colsRoot(id);
+    if (!root) return;
+    var boxes = root.querySelectorAll('.sideview-cols-box');
+    for (var i = 0; i < boxes.length; i++) {
+      if (!boxes[i].disabled && !boxes[i].hasAttribute('disabled') && boxes[i].focus) { boxes[i].focus(); return; }
+    }
+    this.focusColsBtn(id, 'all');
+  };
+
+  /** Tick or untick one column (one undo step), then put the focus back on its box. */
+  SideviewEngine.prototype.setColsBox = function (id, col, on) {
+    var s = this.pipeline.find(id), f = s ? this.colsFacts(s) : null;
+    if (!f) return;
+    var now = f.ticked === null ? f.columns.slice() : f.ticked.slice();
+    var at = now.indexOf(col);
+    if (on && at < 0) now.push(col); else if (!on && at >= 0) now.splice(at, 1);
+    this.pipeline.setJoinCols(id, now);
+    this.focusColsBox(id, col);
+  };
+
+  /** All (every column, now and on later data cuts) or None (only the rule's columns). */
+  SideviewEngine.prototype.setColsAll = function (id, all) {
+    var s = this.pipeline.find(id);
+    if (!s || s.kind !== 'join') return;
+    this.pipeline.setJoinCols(id, all ? null : []);
+    this.focusColsBtn(id, all ? 'all' : 'none');
+  };
+
+  SideviewEngine.prototype.colsRoot = function (id) {
+    var li = this.container.querySelector('.sideview-step[data-step-id="' + cssEscape(id) + '"]');
+    return li && li.querySelector('.sideview-cols-row');
+  };
+
+  SideviewEngine.prototype.focusColsBox = function (id, col) {
+    var root = this.colsRoot(id);
+    var boxes = root ? root.querySelectorAll('.sideview-cols-box') : [];
+    for (var i = 0; i < boxes.length; i++) {
+      if (boxes[i].dataset.col === col && boxes[i].focus) { boxes[i].focus(); return; }
+    }
+  };
+
+  SideviewEngine.prototype.focusColsBtn = function (id, which) {
+    var root = this.colsRoot(id);
+    var btns = root ? root.querySelectorAll('.sideview-cols-btn') : [];
+    for (var i = 0; i < btns.length; i++) {
+      if (btns[i].dataset.colsAction === which && btns[i].focus) { btns[i].focus(); return; }
+    }
+  };
+
+  /** The columns a rule slot may pick: date, date-time or number, and the same kind as the left pick. */
+  SideviewEngine.prototype.ruleColumnChoices = function (step, rule, slot) {
+    var P = global.SideviewPipeline;
+    var slots = P.ruleSlots(rule.shape);
+    var mine = slots.filter(function (sl) { return sl.slot === slot; })[0];
+    if (!mine) return [];
+    var kinds = this.tableKinds(mine.side === 'x' ? step.table : step.right);
+    var want = null;
+    if (mine.side === 'y') {
+      var kx = this.tableKinds(step.table);
+      slots.forEach(function (sl) {
+        if (!want && sl.side === 'x' && rule[sl.slot] && kx[rule[sl.slot]]) want = kx[rule[sl.slot]];
+      });
+    }
+    var out = Object.keys(kinds).filter(function (c) {
+      return RULE_PICK_KINDS[kinds[c]] && (!want || kinds[c] === want);
+    });
+    // a pick that no longer qualifies stays visible, so the message can say why
+    if (rule[slot] && out.indexOf(rule[slot]) < 0) out.unshift(rule[slot]);
+    return out;
+  };
+
+  /** Keep a rule's slots to columns that exist and, on the right, to the left pick's kind. */
+  SideviewEngine.prototype.pruneRule = function (step, rule) {
+    var self = this;
+    var slots = global.SideviewPipeline.ruleSlots(rule.shape);
+    var kx = this.tableKinds(step.table), ky = this.tableKinds(step.right);
+    var want = null;
+    slots.forEach(function (sl) {
+      if (!want && sl.side === 'x' && rule[sl.slot] && kx[rule[sl.slot]]) want = kx[rule[sl.slot]];
+    });
+    slots.forEach(function (sl) {
+      if (sl.side !== 'y' || !rule[sl.slot]) return;
+      var k = ky[rule[sl.slot]];
+      if (!k || (want && k !== want)) rule[sl.slot] = '';
+    });
+    return rule;
+  };
+
+  /** The draft rule for another shape: compatible picks stay, window and inclusive keep their values. */
+  SideviewEngine.prototype.ruleForShape = function (step, old, shape) {
+    var out = { shape: shape };
+    if (shape === 'none') return out;
+    global.SideviewPipeline.ruleSlots(shape).forEach(function (sl) {
+      out[sl.slot] = typeof old[sl.slot] === 'string' ? old[sl.slot] : '';
+    });
+    if (shape === 'window') {
+      out.from = old.from !== undefined && old.from !== null ? old.from : -7;
+      out.to = old.to !== undefined && old.to !== null ? old.to : 7;
+    }
+    if (isNearestShape(shape)) out.inclusive = old.inclusive !== false;
+    return this.pruneRule(step, out);
+  };
+
+  var RULE_SLOT_WORDS = {
+    xCol: 'date', yCol: 'date', xFrom: 'start', xTo: 'end', yFrom: 'start', yTo: 'end'
+  };
+
+  /** The open rule row of a join step ('' when it is closed). Values are filled in by syncRuleRows(). */
+  SideviewEngine.prototype.ruleRowHtml = function (s) {
+    var d = this.ruleDraft;
+    if (!d || d.stepId !== s.id) return '';
+    var P = global.SideviewPipeline;
+    var self = this;
+    var rule = d.rule;
+    var html = '<div class="sideview-rule-row" role="group" aria-label="Date rule">' +
+      '<label class="sideview-rule-field"><span class="sideview-rule-name">Rule</span>' +
+      '<select class="sideview-rule-shape" aria-label="Rule shape">' +
+      RULE_SHAPE_CHOICES.map(function (c) {
+        return '<option value="' + c[0] + '">' + c[1] + '</option>';
+      }).join('') + '</select></label>';
+    P.ruleSlots(rule.shape).forEach(function (sl) {
+      var tname = sl.side === 'x' ? s.table : s.right;
+      var word = RULE_SLOT_WORDS[sl.slot];
+      html += '<label class="sideview-rule-field"><span class="sideview-rule-name" title="' + escapeHtml(tname) + '">' +
+        escapeHtml(tname) + ' ' + word + '</span>' +
+        '<select class="sideview-rule-col" data-slot="' + sl.slot + '" aria-label="' + escapeHtml(tname + ' ' + word) + '">' +
+        '<option value="">Pick a column</option>' +
+        self.ruleColumnChoices(s, rule, sl.slot).map(function (c) {
+          return '<option value="' + escapeHtml(c) + '">' + escapeHtml(c) + '</option>';
+        }).join('') + '</select></label>';
+    });
+    if (rule.shape === 'window') {
+      html += '<label class="sideview-rule-field"><span class="sideview-rule-name">From</span>' +
+        '<input type="number" class="sideview-rule-from" step="1" min="-3650" max="3650" aria-label="Window start" /></label>' +
+        '<label class="sideview-rule-field"><span class="sideview-rule-name">To</span>' +
+        '<input type="number" class="sideview-rule-to" step="1" min="-3650" max="3650" aria-label="Window end" /></label>';
+    }
+    if (isNearestShape(rule.shape)) {
+      html += '<label class="sideview-rule-check"><input type="checkbox" class="sideview-rule-inclusive" /> ' +
+        '<span>same day counts</span></label>';
+    }
+    html += '<span class="sideview-rule-msg" role="alert"></span>' +
+      '<span class="sideview-rule-actions"><button type="button" class="sideview-rule-apply">Apply</button>' +
+      '<button type="button" class="sideview-rule-cancel">Cancel</button></span></div>';
+    return html;
+  };
+
+  /** Put the draft's values into the open row's controls (properties, not attributes), then its message. */
+  SideviewEngine.prototype.syncRuleRows = function () {
+    var d = this.ruleDraft;
+    if (!d) return;
+    var li = this.container.querySelector('.sideview-step[data-step-id="' + cssEscape(d.stepId) + '"]');
+    var row = li && li.querySelector('.sideview-rule-row');
+    if (!row) return;
+    var rule = d.rule;
+    row.querySelector('.sideview-rule-shape').value = rule.shape;
+    var cols = row.querySelectorAll('.sideview-rule-col');
+    for (var i = 0; i < cols.length; i++) cols[i].value = rule[cols[i].dataset.slot] || '';
+    var from = row.querySelector('.sideview-rule-from'), to = row.querySelector('.sideview-rule-to');
+    if (from) from.value = rule.from === undefined || rule.from === null ? '' : String(rule.from);
+    if (to) to.value = rule.to === undefined || rule.to === null ? '' : String(rule.to);
+    var inc = row.querySelector('.sideview-rule-inclusive');
+    if (inc) inc.checked = rule.inclusive !== false;
+    this.updateRuleRow(li);
+  };
+
+  /** The first problem with the draft rule as it would be applied; null when fine or "none". */
+  SideviewEngine.prototype.ruleDraftProblem = function (step) {
+    var d = this.ruleDraft;
+    if (!d || d.rule.shape === 'none') return null;
+    // Apply turns a right or full join into a left join for a nearest match, so that is not a problem here
+    var type = isNearestShape(d.rule.shape) ? 'left_join' : (step.type || 'left_join');
+    return global.SideviewPipeline.ruleProblem(d.rule, this.tableKinds(step.table), this.tableKinds(step.right), type);
+  };
+
+  /** Refresh the message and Apply button of the open row without redrawing it. */
+  SideviewEngine.prototype.updateRuleRow = function (li) {
+    var d = this.ruleDraft;
+    var row = li && li.querySelector ? li.querySelector('.sideview-rule-row') : null;
+    var step = d ? this.pipeline.find(d.stepId) : null;
+    if (!row || !step) return;
+    var problem = this.ruleDraftProblem(step);
+    var msg = row.querySelector('.sideview-rule-msg');
+    if (msg) msg.textContent = problem || '';
+    var apply = row.querySelector('.sideview-rule-apply');
+    if (apply) {
+      apply.disabled = !!problem;
+      if (problem) apply.setAttribute('aria-disabled', 'true'); else apply.removeAttribute('aria-disabled');
+    }
+  };
+
+  SideviewEngine.prototype.focusRuleControl = function (stepId, selector) {
+    var li = this.container.querySelector('.sideview-step[data-step-id="' + cssEscape(stepId) + '"]');
+    var el = li && li.querySelector(selector);
+    if (el && el.focus) el.focus();
+  };
+
+  /** Open the rule row of a join step on its current rule, or close it when it is already open. */
+  SideviewEngine.prototype.toggleRuleRow = function (id) {
+    var step = this.pipeline.find(id);
+    if (!step || step.kind !== 'join') return;
+    if (this.ruleDraft && this.ruleDraft.stepId === id) { this.closeRuleRow(); return; }
+    var rule = step.rule ? JSON.parse(JSON.stringify(step.rule)) : { shape: 'none' };
+    this.colsOpen = null;
+    this.ruleDraft = { stepId: id, rule: rule };
+    this.renderPipeline();
+    this.focusRuleControl(id, '.sideview-rule-shape');
+  };
+
+  SideviewEngine.prototype.closeRuleRow = function () {
+    var d = this.ruleDraft;
+    if (!d) return false;
+    this.ruleDraft = null;
+    this.renderPipeline();
+    this.focusRuleControl(d.stepId, '.sideview-step-rule');
+    return true;
+  };
+
+  /** Apply the draft: "none" clears the rule; a nearest match on a right or full join becomes a left join. */
+  SideviewEngine.prototype.applyRule = function () {
+    var d = this.ruleDraft;
+    if (!d) return;
+    var step = this.pipeline.find(d.stepId);
+    if (!step) { this.ruleDraft = null; this.renderPipeline(); return; }
+    if (this.ruleDraftProblem(step)) return;
+    var rule = d.rule.shape === 'none' ? null : JSON.parse(JSON.stringify(d.rule));
+    var switched = !!rule && isNearestShape(rule.shape) && (step.type === 'right_join' || step.type === 'full_join');
+    var id = d.stepId;
+    this.ruleDraft = null;
+    if (!this.pipeline.setJoinRule(id, rule)) this.renderPipeline();
+    if (switched) this.showToast(NEAREST_TOAST, 'info');
+    this.focusRuleControl(id, '.sideview-step-rule');
+  };
+
+  /** A change in one of the open row's controls: update the draft, redraw when the choices change. */
+  SideviewEngine.prototype.onRuleControl = function (t) {
+    var d = this.ruleDraft;
+    if (!d || !t || !t.classList) return false;
+    var li = t.closest ? t.closest('[data-step-id]') : null;
+    if (!li || li.dataset.stepId !== d.stepId) return false;
+    var step = this.pipeline.find(d.stepId);
+    if (!step) return false;
+    if (t.classList.contains('sideview-rule-shape')) {
+      d.rule = this.ruleForShape(step, d.rule, t.value);
+      this.renderPipeline();
+      this.focusRuleControl(d.stepId, '.sideview-rule-shape');
+    } else if (t.classList.contains('sideview-rule-col')) {
+      var slot = t.dataset.slot;
+      d.rule[slot] = t.value;
+      this.pruneRule(step, d.rule);
+      this.renderPipeline();
+      this.focusRuleControl(d.stepId, '.sideview-rule-col[data-slot="' + slot + '"]');
+    } else if (t.classList.contains('sideview-rule-from')) {
+      d.rule.from = t.value;
+      this.updateRuleRow(li);
+    } else if (t.classList.contains('sideview-rule-to')) {
+      d.rule.to = t.value;
+      this.updateRuleRow(li);
+    } else if (t.classList.contains('sideview-rule-inclusive')) {
+      d.rule.inclusive = !!t.checked;
+      this.updateRuleRow(li);
+    } else {
+      return false;
+    }
+    return true;
+  };
+
+  /** The first input of a derive step that is neither on the canvas nor written by a live derive step. */
+  SideviewEngine.prototype.deriveWaiting = function (s) {
+    var p = this.pipeline;
+    var miss = asArray(s.inputs).filter(function (n) {
+      return !p.tables[n] && !p.steps.some(function (x) { return x !== s && x.kind === 'derive' && x.table === n && p.deriveLive(x); });
+    })[0];
+    return miss === undefined ? 'its inputs' : String(miss);
   };
 
   SideviewEngine.prototype.renderPipeline = function () {
@@ -3503,10 +5714,19 @@ function sendToShiny(name, value) {
     var p = this.pipeline;
     var code = p.compose();
     this.generatedCode = code;
+    if (this.listView) this.listView.renderSummary();
     var codeText = this.container.querySelector('.sideview-code-text');
     if (codeText) codeText.textContent = code || CODE_PLACEHOLDER;
 
+    // an open rule row belongs to a step that still exists
+    if (this.ruleDraft && !p.find(this.ruleDraft.stepId)) this.ruleDraft = null;
+    // an open Columns picker belongs to a join step that still brings columns
+    if (this.colsOpen) {
+      var cstep = p.find(this.colsOpen);
+      if (!cstep || cstep.kind !== 'join' || cstep.type === 'semi_join' || cstep.type === 'anti_join') this.colsOpen = null;
+    }
     var n = p.steps.length;
+    this.noteNewJoins();
     var list = this.container.querySelector('.sideview-step-list');
     if (list) {
       if (!n) {
@@ -3515,19 +5735,42 @@ function sendToShiny(name, value) {
       } else {
         list.innerHTML = p.steps.map(function (s, i) {
           var on = s.enabled !== false;
-          var label = P.describe(s);
+          var label = p.describe(s);
           var title = s.kind === 'custom' ? String(s.code || '').split('\n')[0] : label;
           var join = '';
+          var ruleRow = '';
+          var colsRow = '';
           var diag = '';
+          if (s.kind === 'derive') {
+            // a derived table: no enable toggle (the card is there or it is not); not live: what it waits for
+            var waiting = p.deriveLive(s) ? '' : self.deriveWaiting(s);
+            var dtext = 'Derived: ' + s.table + ' from ' + asArray(s.inputs).join(' and ') +
+              (waiting ? ' (waiting for ' + waiting + ')' : '');
+            return '<li class="sideview-step is-derive' + (waiting ? ' is-waiting is-disabled' : '') +
+              '" data-step-id="' + escapeHtml(s.id) + '" id="' + escapeHtml(self.stepElId(s)) + '" tabindex="-1">' +
+              '<span class="sideview-step-text" title="' + escapeHtml(dtext) + '">' + escapeHtml(dtext) + '</span>' +
+              '<button type="button" class="sideview-icon-btn" data-step-action="up" aria-label="Move step up"' +
+              (i === 0 ? ' disabled' : '') + '>' + icon('chevronUp') + '</button>' +
+              '<button type="button" class="sideview-icon-btn" data-step-action="down" aria-label="Move step down"' +
+              (i === n - 1 ? ' disabled' : '') + '>' + icon('chevronDown') + '</button>' +
+              '<button type="button" class="sideview-icon-btn" data-step-action="delete" aria-label="Delete step">' +
+              icon('trash') + '</button></li>';
+          }
           if (s.kind === 'join') {
-            join = '<select class="sideview-step-jointype" aria-label="Join type">' +
-              P.JOIN_TYPES.map(function (j) {
-                return '<option value="' + j + '"' + (j === s.type ? ' selected' : '') + '>' + j.replace('_join', '') + '</option>';
-              }).join('') + '</select>';
+            join = self.joinOptionsHtml(s);
+            ruleRow = self.ruleRowHtml(s);
+            colsRow = self.colsRowHtml(s);
             diag = self.joinDiagLine(s);
+            // the style's note needs the join check's facts, which the line above may just have stored
+            var styleNote = self.joinStyleNote(s);
+            if (styleNote) { label += styleNote; title += styleNote; }
+          } else if (s.kind === 'supp') {
+            diag = self.suppDiagLine(s);
+            if (diag) title = self.suppLineText(s);
           }
           return '<li class="sideview-step' + (on ? '' : ' is-disabled') + (diag ? ' has-diag' : '') +
-            '" data-step-id="' + escapeHtml(s.id) + '">' +
+            (s.kind === 'join' ? ' is-join' : '') + (ruleRow ? ' has-rule-row' : '') + (colsRow ? ' has-cols-row' : '') +
+            '" data-step-id="' + escapeHtml(s.id) + '" id="' + escapeHtml(self.stepElId(s)) + '" tabindex="-1">' +
             '<input type="checkbox" class="sideview-step-toggle"' + (on ? ' checked' : '') +
             ' aria-label="Include step ' + (i + 1) + '" />' +
             '<span class="sideview-step-text" title="' + escapeHtml(title) + '">' +
@@ -3538,9 +5781,10 @@ function sendToShiny(name, value) {
             '<button type="button" class="sideview-icon-btn" data-step-action="down" aria-label="Move step down"' +
             (i === n - 1 ? ' disabled' : '') + '>' + icon('chevronDown') + '</button>' +
             '<button type="button" class="sideview-icon-btn" data-step-action="delete" aria-label="Delete step">' +
-            icon('trash') + '</button>' + diag + '</li>';
+            icon('trash') + '</button>' + ruleRow + colsRow + diag + '</li>';
         }).join('');
       }
+      this.syncRuleRows();
     }
     var count = this.container.querySelector('.sideview-step-count');
     if (count) count.textContent = n === 1 ? '1 step' : n + ' steps';
@@ -3550,6 +5794,8 @@ function sendToShiny(name, value) {
     if (redo) redo.disabled = !p.canRedo();
     var pipeSel = this.container.querySelector('.sideview-pipe-select');
     if (pipeSel) pipeSel.value = p.pipe;
+    var codeSel = this.container.querySelector('.sideview-code-select');
+    if (codeSel) codeSel.value = p.style;
     if (this.activeDrawerTab === 'discrepancy') this.renderJoinCheck();
 
     // The drawer no longer pops open; the Drawer button shows the step count.
@@ -3574,7 +5820,8 @@ function sendToShiny(name, value) {
   // the htmlwidget holds the full data and computes it in the browser.
 
   SideviewEngine.prototype.joinDiagSig = function (s) {
-    return JSON.stringify([s.table, s.right, (s.by || []).map(function (p) { return [p.left, p.right]; })]);
+    // the pipeline's signature: tables, key pairs and the date rule
+    return this.pipeline.joinSig(s);
   };
 
   SideviewEngine.prototype.joinDiagFor = function (s) {
@@ -3585,14 +5832,18 @@ function sendToShiny(name, value) {
       id: sig, left: s.table, right: s.right,
       by: (s.by || []).map(function (p) { return { left: p.left, right: p.right }; })
     };
-    if (this.options.mode !== 'embedded' && typeof global.Shiny !== 'undefined') {
+    if (s.rule) req.rule = JSON.parse(JSON.stringify(s.rule));
+    if (this.hasR()) {
       this.joinDiagPending[sig] = true;
       this.requestJoinDiag(req, 0);
       return null;
     }
     var d = this.localJoinDiagnostics(req);
     d.id = sig;
+    // stored first: setJoinCheck re-renders the pipeline, which reads this cache
     this.joinDiag[sig] = d;
+    this.pipeline.setJoinFacts(sig, d.error ? { dup_keys_y: 0, error: true } : { dup_keys_y: d.dup_keys_y, error: false });
+    this.pipeline.setJoinCheck(sig, d.error ? null : d.strict_args || null);
     this.announceJoinDiag(d, s);
     return d;
   };
@@ -3600,10 +5851,11 @@ function sendToShiny(name, value) {
   // Shiny.setInputValue appears only once the session connects; retry until then.
   SideviewEngine.prototype.requestJoinDiag = function (req, attempt) {
     var self = this;
-    if (sendToShiny('join_diagnostics_request', req)) return;
+    if (self.send('join_diagnostics_request', req)) return;
     if (attempt >= 40 || !this.container.isConnected) {
       delete this.joinDiagPending[req.id];
       this.joinDiag[req.id] = { id: req.id, error: 'The R session did not answer.' };
+      this.pipeline.setJoinFacts(req.id, { dup_keys_y: 0, error: true });
       this.renderPipeline();
       return;
     }
@@ -3619,7 +5871,7 @@ function sendToShiny(name, value) {
     for (var k = 0; k < cols.length; k++) {
       var c = cols[k];
       var idx = vt.colNames.indexOf(c);
-      if (idx < 0) return { error: 'Column ' + c + ' is not in ' + name + '.' };
+      if (idx < 0) return { error: 'Not in ' + name + ': ' + c };
       var vals = new Array(vt.totalRows);
       for (var i = 0; i < vt.totalRows; i++) vals[i] = vt.getCellValue(i, c, idx);
       out[c] = vals;
@@ -3628,40 +5880,84 @@ function sendToShiny(name, value) {
   };
 
   SideviewEngine.prototype.localJoinDiagnostics = function (req) {
-    var x = this.cardColumns(req.left, req.by.map(function (p) { return p.left; }));
-    var y = this.cardColumns(req.right, req.by.map(function (p) { return p.right; }));
+    var colsX = req.by.map(function (p) { return p.left; });
+    var colsY = req.by.map(function (p) { return p.right; });
+    // a date rule needs its columns' values and types too
+    var rule = req.rule || null;
+    if (rule) {
+      global.SideviewPipeline.ruleSlots(rule.shape).forEach(function (sl) {
+        var col = rule[sl.slot];
+        var list = sl.side === 'x' ? colsX : colsY;
+        if (typeof col === 'string' && list.indexOf(col) < 0) list.push(col);
+      });
+    }
+    var x = this.cardColumns(req.left, colsX);
+    var y = this.cardColumns(req.right, colsY);
     if (x.error || y.error) return { error: x.error || y.error };
     return global.SideviewPipeline.joinDiagnostics(x.cols, y.cols, req.by, {
-      xName: req.left, yName: req.right, xTypes: x.types, yTypes: y.types
+      xName: req.left, yName: req.right, xTypes: x.types, yTypes: y.types, rule: rule
     });
   };
 
   SideviewEngine.prototype.onJoinDiagnostics = function (data) {
     if (!data || !data.id) return;
+    // a reply to a check the engine no longer waits for (the table was replaced meanwhile) is stale
+    if (!this.joinDiagPending[data.id]) return;
     delete this.joinDiagPending[data.id];
+    // a check that could not run (a missing column, a rule that does not hold) is an error state:
+    // the message, no counts, and nothing for Strict to use
+    if (data.error) {
+      this.joinDiag[data.id] = { id: data.id, error: String(data.error) };
+      this.pipeline.setJoinFacts(data.id, { dup_keys_y: 0, error: true });
+      this.pipeline.setJoinCheck(data.id, null);
+      this.renderPipeline();
+      this.renderJoinCheck();
+      this.listHook('onJoinDiag', data.id, this.joinDiag[data.id]);
+      return;
+    }
     ['by', 'unmatched_x', 'unmatched_y', 'type_issues', 'warnings', 'hints'].forEach(function (k) {
       data[k] = asArray(data[k]);
     });
     this.joinDiag[data.id] = data;
+    this.pipeline.setJoinFacts(data.id, { dup_keys_y: data.dup_keys_y, error: false });
+    this.pipeline.setJoinCheck(data.id, data.strict_args || null);
     var step = this.pipeline.steps.filter(function (s) { return s.kind === 'join'; })
       .filter(function (s) { return this.joinDiagSig(s) === data.id; }, this)[0];
     this.announceJoinDiag(data, step);
     this.renderPipeline();
     this.renderJoinCheck();
+    this.listHook('onJoinDiag', data.id, data);
   };
 
   // A toast for a risky join, once per set of keys.
   SideviewEngine.prototype.announceJoinDiag = function (d, step) {
+    // The first sentence is spoken only for a check the user is waiting for: the join just added or the
+    // one shown in the Discrepancy tab, and only once; the toast then stays quiet (one event, one voice).
+    var speak = !!(d && step && !this._annDestroyed &&
+      (this._annWatch[step.id] || this.joinCheckStepId === step.id));
+    if (speak) {
+      delete this._annWatch[step.id];
+      try {
+        this.announce(global.SideviewPipeline.sayJoin(d, step.table, step.right)[0]);
+      } catch (e) { speak = false; }
+    }
     if (!d || d.error || d.status === 'ok') return;
     var msg = (d.type_issues && d.type_issues[0]) || (d.warnings && d.warnings[0]);
     if (!msg) return;
     var pair = step ? step.table + ' → ' + step.right + ': ' : '';
-    this.showToast(pair + msg, d.status === 'error' ? 'danger' : 'warning');
+    this.showToast(pair + msg, d.status === 'error' ? 'danger' : 'warning', null, { silent: speak });
+  };
+
+  SideviewEngine.prototype.cardElByName = function (name) {
+    return this.container.querySelector('.sideview-card[data-card-name="' + cssEscape(name) + '"]');
   };
 
   SideviewEngine.prototype.joinDiagLine = function (s) {
     var d = this.joinDiagFor(s);
-    if (!d) return '<span class="sideview-step-diag is-pending">Checking keys…</span>';
+    if (!d) {
+      var whole = isFullLazy(this.cardElByName(s.table)) || isFullLazy(this.cardElByName(s.right));
+      return '<span class="sideview-step-diag is-pending">' + (whole ? 'Checking the whole table…' : 'Checking keys…') + '</span>';
+    }
     if (d.error) {
       return '<span class="sideview-step-diag is-pending" title="' + escapeHtml(d.error) + '">Key check unavailable</span>';
     }
@@ -3674,11 +5970,12 @@ function sendToShiny(name, value) {
 
   SideviewEngine.prototype.showJoinCheck = function (stepId) {
     this.joinCheckStepId = stepId;
+    this.reportFocus = { kind: 'join', id: stepId };
     this.activateDrawerTab('discrepancy');
     this.renderJoinCheck();
     var s = this.pipeline.find(stepId);
     if (s && s.by && s.by.length) {
-      sendToShiny('discrepancy_check', {
+      this.send('discrepancy_check', {
         table1: s.table, col1: s.by[0].left, table2: s.right, col2: s.by[0].right
       });
     }
@@ -3689,14 +5986,24 @@ function sendToShiny(name, value) {
     var box = this.container.querySelector('.sideview-joincheck');
     if (!box) return;
     var self = this;
+    this._deriveOffers = {};
+    // the merge check when it was shown last (or when there is no join to show)
+    var supps = this.pipeline.steps.filter(function (x) { return x.kind === 'supp'; });
+    var focus = this.reportFocus;
+    var supp = focus && focus.kind === 'supp' ? supps.filter(function (x) { return x.key === focus.id; })[0] : null;
     var joins = this.pipeline.steps.filter(function (s) { return s.kind === 'join'; });
+    if (!supp && !joins.length && supps.length) supp = supps[supps.length - 1];
+    if (supp) { this.renderSuppCheck(box, supp); return; }
     var s = joins.filter(function (j) { return j.id === self.joinCheckStepId; })[0] || joins[joins.length - 1];
     box.className = 'sideview-joincheck';
-    if (!s) { box.innerHTML = ''; return; }
+    box.setAttribute('data-report', 'join');
+    if (!s) { box.innerHTML = ''; box.removeAttribute('data-report'); return; }
     var d = this.joinDiagFor(s);
     var esc = escapeHtml;
     if (!d) {
-      box.innerHTML = '<p class="sideview-joincheck-title">Checking keys for ' + esc(s.table) + ' and ' + esc(s.right) + '…</p>';
+      var whole = isFullLazy(this.cardElByName(s.table)) || isFullLazy(this.cardElByName(s.right));
+      box.innerHTML = whole ? '<p class="sideview-joincheck-title">Checking the whole table…</p>' :
+        '<p class="sideview-joincheck-title">Checking keys for ' + esc(s.table) + ' and ' + esc(s.right) + '…</p>';
       return;
     }
     if (d.error) {
@@ -3704,7 +6011,7 @@ function sendToShiny(name, value) {
       return;
     }
     box.classList.add('is-' + d.status);
-    var fmt = function (n) { return Number(n).toLocaleString('en-US'); };
+    var fmt = global.SideviewPipeline.fmtN;
     var pct = function (p) { return (100 * p).toFixed(1) + '%'; };
     var by = d.by.map(function (p) { return p.left === p.right ? p.left : p.left + ' = ' + p.right; }).join(', ');
     var list = function (items, cls) {
@@ -3720,27 +6027,753 @@ function sendToShiny(name, value) {
       if (h.extra_y > 0) gain.push(fmt(h.extra_y) + ' more ' + s.right + ' rows');
       return h.label + ' would match ' + gain.join(' and ') + '.';
     });
+    var rule = d.rule || null;
+    var ruleText = rule ? global.SideviewPipeline.ruleLabel(rule, d.rule_kind) : '';
+    var hasDrops = !!rule && d.rule_dropped_x !== undefined && d.rule_dropped_y !== undefined;
+    var rowTypes = global.SideviewPipeline.JOIN_TYPES;
+    var rowUnknown = rowTypes.some(function (j) { return d.rows[j] === undefined; });
     var html = [
       '<p class="sideview-joincheck-title">Join check: <code>' + esc(s.table) + '</code> → <code>' +
-        esc(s.right) + '</code> by <code>' + esc(by) + '</code></p>',
+        esc(s.right) + '</code> by <code>' + esc(by) + '</code>' +
+        (ruleText ? ' <span class="sideview-joincheck-rule">· ' + esc('rule: ' + ruleText) + '</span>' : '') + '</p>',
+      // the check only saw part of a table when it ran on fewer rows than the table has
+      basisNoteHtml([
+        { n: d.n_x, total: tableRows(this.cardElByName(s.table)), name: s.table },
+        { n: d.n_y, total: tableRows(this.cardElByName(s.right)), name: s.right }
+      ]),
       list(d.type_issues, 'sideview-joincheck-errors'),
       list(d.warnings, 'sideview-joincheck-warnings'),
+      // R-only field: key-check notes from the CDISC catalogue (the widget's diagnostics never carry it)
+      (Array.isArray(d.cdisc_notes) && d.cdisc_notes.length)
+        ? '<p class="sideview-joincheck-cdisc-title">CDISC</p>' + list(d.cdisc_notes, 'sideview-joincheck-cdisc') : '',
       '<dl class="sideview-joincheck-stats">',
       '<dt>Relationship</dt><dd>' + esc(d.relationship) + '</dd>',
       '<dt>' + esc(s.table) + ' rows matched</dt><dd>' + fmt(d.matched_x) + ' of ' + fmt(d.n_x) + ' (' + pct(d.match_rate_x) + ')</dd>',
       '<dt>' + esc(s.right) + ' rows matched</dt><dd>' + fmt(d.matched_y) + ' of ' + fmt(d.n_y) + ' (' + pct(d.match_rate_y) + ')</dd>',
+      hasDrops ? '<dt class="sideview-joincheck-dropped" title="Rows that match on the key but not the rule">Dropped by the rule</dt>' +
+        '<dd title="Rows that match on the key but not the rule">' + fmt(d.rule_dropped_x) + ' ' + esc(s.table) +
+        ' rows / ' + fmt(d.rule_dropped_y) + ' ' + esc(s.right) + ' rows</dd>' : '',
       '<dt>Distinct keys</dt><dd>' + fmt(d.distinct_x) + ' / ' + fmt(d.distinct_y) + ' (' + fmt(d.distinct_matched) + ' shared)</dd>',
       '<dt>Repeated keys</dt><dd>' + fmt(d.dup_keys_x) + ' / ' + fmt(d.dup_keys_y) + '</dd>',
       '<dt>Missing keys</dt><dd>' + fmt(d.na_x) + ' / ' + fmt(d.na_y) + ' rows</dd>',
       '</dl>',
+      this.deriveOffersHtml(d.derive_offers),
       '<table class="sideview-joincheck-rows"><thead><tr><th scope="col">Join type</th><th scope="col">Rows</th></tr></thead><tbody>',
       global.SideviewPipeline.JOIN_TYPES.map(function (j) {
-        return '<tr' + (j === s.type ? ' class="is-current"' : '') + '><td>' + j + '</td><td>' + fmt(d.rows[j]) + '</td></tr>';
+        var known = d.rows[j] !== undefined;
+        return '<tr' + (j === s.type ? ' class="is-current"' : '') + '><td>' + j + '</td>' + (known ? '<td>' + fmt(d.rows[j]) + '</td>' :
+          '<td title="Unknown for right and full joins with a nearest match">-</td>') + '</tr>';
       }).join(''),
       '</tbody></table>',
+      rowUnknown ? '<p class="sideview-joincheck-note">Unknown for right and full joins with a nearest match</p>' : '',
+      '<p class="sideview-joincheck-strict">' + esc(this.strictLine(d, s)) + '</p>',
+      this.mergedLine(s) ? '<p class="sideview-joincheck-merged">' + esc(this.mergedLine(s)) + '</p>' : '',
       d.unmatched_x.length ? '<p>Not in ' + esc(s.right) + ': ' + keys(d.unmatched_x) + '</p>' : '',
       d.unmatched_y.length ? '<p>Not in ' + esc(s.table) + ': ' + keys(d.unmatched_y) + '</p>' : '',
       hints.length ? '<p>Possible fixes:</p>' + list(hints, 'sideview-joincheck-hints') : ''
+    ];
+    box.innerHTML = html.join('');
+  };
+
+  /**
+   * The style's note on a join's step line: ` · derive_vars_merged()`, ` · dplyr: <reason>` or, when R
+   * says admiral is too old or missing, ` · needs admiral 1.1.0 or later to run`. '' in the dplyr style
+   * and while the join check is pending. Only an explicit false from R says admiral is missing.
+   */
+  SideviewEngine.prototype.joinStyleNote = function (s) {
+    if (this.pipeline.style !== 'pharmaverse') return '';
+    var m = this.pipeline.mergedFor(s);
+    if (m.ok) {
+      var d = this.joinDiag[this.joinDiagSig(s)];
+      return d && d.admiral_installed === false ? ' · needs admiral 1.1.0 or later to run' : ' · derive_vars_merged()';
+    }
+    return m.reason ? ' · dplyr: ' + m.reason : '';
+  };
+
+  /** The join check panel's derive_vars_merged() line (pharmaverse style, a join it may apply to); '' otherwise. */
+  SideviewEngine.prototype.mergedLine = function (s) {
+    if (this.pipeline.style !== 'pharmaverse') return '';
+    var m = this.pipeline.mergedFor(s);
+    if (m.rule === 'type' || m.rule === 'pending' || m.rule === 'style') return '';
+    return 'derive_vars_merged(): ' + (m.ok ? 'yes' : 'no, ' + m.reason);
+  };
+
+  /** What Strict would write for the step's join type, or why it would write less (or nothing). */
+  SideviewEngine.prototype.strictLine = function (d, s) {
+    var fmt = global.SideviewPipeline.fmtN;
+    if (s.type === 'semi_join' || s.type === 'anti_join') return 'Strict does not apply to semi and anti joins.';
+    var applies = this.pipeline.strictApplies(s);
+    if (!applies.ok) return applies.reason;
+    var entry = d.strict_args && d.strict_args[s.type];
+    if (!entry) return 'Strict needs at least one match.';
+    var text = 'Strict would write: relationship = "' + entry.relationship + '"';
+    if (entry.unmatched) return text + ', unmatched = "' + entry.unmatched + '"';
+    var lostX = d.n_x - d.matched_x, lostY = d.n_y - d.matched_y;
+    var nx = fmt(lostX) + ' ' + s.table + ' rows', ny = fmt(lostY) + ' ' + s.right + ' rows';
+    var why = s.type === 'left_join' ? 'unmatched left out: ' + ny + ' would be dropped' :
+      s.type === 'right_join' ? 'unmatched right out: ' + nx + ' would be dropped' :
+      (lostX > 0 && lostY > 0 ? nx + ' and ' + ny : lostX > 0 ? nx : ny) + ' would be dropped';
+    return text + '; ' + why;
+  };
+
+  // ---- SUPP-- merge (design 2026-11-03) ---------------------------------------
+  // A tagged SUPP card gets a Merge into button. The gadget and modules ask R for the merge check
+  // (input `supp_check_request` -> message `sideview_supp_check`); the widget checks its own rows
+  // with SideviewPipeline.suppCheck(). A reply adds (or replaces) the supp step on the parent's chain.
+
+  var SUPP_NEEDS = ['USUBJID', 'IDVAR', 'IDVARVAL', 'QNAM', 'QVAL'];
+
+  function suppKeyOf(table, supp) { return JSON.stringify(['supp', table, supp]); }
+
+  function suppIsTag(tag) {
+    if (!tag || !tag.domain) return false;
+    var d = String(tag.domain).toUpperCase();
+    return /^SUPP[A-Z]{2}$/.test(d) || d === 'SUPPQUAL';
+  }
+
+  SideviewEngine.prototype.suppIsTag = function (tag) { return suppIsTag(tag); };
+
+  function suppCount(n, one, many) {
+    var v = Number(n) || 0;
+    return global.SideviewPipeline.fmtN(v) + ' ' + (v === 1 ? one : many);
+  }
+
+  // The plan part of a step or a check's plan: what supp_check_request carries as JSON text.
+  function suppPlanOf(x) {
+    x = x || {};
+    return { keys: asArray(x.keys), idvars: asArray(x.idvars), qnams: asArray(x.qnams), rdomain_col: !!x.rdomain_col };
+  }
+
+  // A reply from R (or the JS twin) with list fields as arrays, whatever jsonlite made of them.
+  function suppNormalize(d) {
+    d = Object.assign({}, d);
+    ['clashes', 'two_level', 'orphan_samples', 'columns', 'preview'].forEach(function (k) { d[k] = asArray(d[k]); });
+    d.clashes = d.clashes.map(String);
+    d.two_level = d.two_level.map(String);
+    d.repeats = Object.assign({ n: 0 }, d.repeats || {});
+    d.repeats.samples = asArray(d.repeats.samples);
+    d.bad_idvarval = Object.assign({ n: 0 }, d.bad_idvarval || {});
+    d.bad_idvarval.samples = asArray(d.bad_idvarval.samples);
+    d.drift = d.drift && typeof d.drift === 'object' ? { stale: d.drift.stale === true, reasons: asArray(d.drift.reasons) }
+      : { stale: false, reasons: [] };
+    d.plan = suppPlanOf(d.plan);
+    return d;
+  }
+
+  var COMBINE_PREP0 = { rdomain: false, idvar_na: false };
+
+  /**
+   * The combine_supp field the pipeline keeps for a stored merge check (null: none to keep).
+   * An {error} check and a stale one (drift) are not ok, with the reason the step line shows.
+   * A reply without the field (an older R) keeps none, so the code stays dplyr.
+   */
+  function combineSuppOf(d) {
+    if (!d) return null;
+    if (d.error) return { ok: false, reason: String(d.error), prep: COMBINE_PREP0, installed: null };
+    var f = d.combine_supp && typeof d.combine_supp === 'object' ? d.combine_supp : null;
+    if (d.drift && d.drift.stale) {
+      return { ok: false, reason: 'Merge needs refreshing', prep: (f && f.prep) || COMBINE_PREP0,
+        installed: f && f.installed !== undefined ? f.installed : null };
+    }
+    return f;
+  }
+
+  /** Keep the pipeline's combine_supp field for the key in step with this.suppChecks[key]. */
+  SideviewEngine.prototype.syncSuppCombine = function (key) {
+    this.pipeline.setSuppCheck(key, combineSuppOf(this.suppChecks[key]));
+  };
+
+  /** The one way to store a merge check: the pipeline hears of it at once, so the code is composed from it. */
+  SideviewEngine.prototype.storeSuppCheck = function (key, d) {
+    this.suppChecks[key] = d;
+    this.syncSuppCombine(key);
+  };
+
+
+  /** The column names a card holds (its virtual table, else its header ports). */
+  SideviewEngine.prototype.cardColNames = function (name) {
+    var el = this.cardElByName(name);
+    if (!el) return null;
+    var vt = el._virtualTable;
+    if (vt && vt.colNames) return vt.colNames.slice();
+    var out = [];
+    el.querySelectorAll('.sideview-col-port').forEach(function (port) {
+      if (port.dataset && port.dataset.colName !== undefined && out.indexOf(port.dataset.colName) < 0) {
+        out.push(port.dataset.colName);
+      }
+    });
+    // no virtual table and no ports yet: the columns are not known (an empty list would read as none)
+    return out.length ? out : null;
+  };
+
+  /**
+   * What the Merge into button of a SUPP card offers: {targets: [{rdomain, card, name, reason}], rdomain}.
+   * A target's `reason` (why it cannot merge) is null when it can.
+   */
+  SideviewEngine.prototype.suppTargets = function (meta) {
+    var self = this;
+    var tag = meta && meta.cdisc;
+    var domain = String(tag.domain).toUpperCase();
+    var own = /^SUPP[A-Z]{2}$/.test(domain) ? domain.slice(4) : (asArray(tag.rdomains)[0] || 'the parent');
+    var suppCols = this.cardColNames(meta.name) || [];
+    var missing = SUPP_NEEDS.filter(function (c) { return suppCols.indexOf(c) < 0; })[0];
+    var targets = [];
+    asArray(tag.merge_targets).forEach(function (tg) {
+      if (!tg || !tg.card) return;
+      var pm = self.cards.get(String(tg.card));
+      if (!pm || pm.id === meta.id) return;
+      var pCols = self.cardColNames(pm.name) || [];
+      var reason = missing ? meta.name + ' has no ' + missing + ' column'
+        : pCols.indexOf('USUBJID') < 0 ? pm.name + ' has no USUBJID column' : null;
+      targets.push({ rdomain: String(tg.rdomain || ''), card: pm.id, name: pm.name, reason: reason });
+    });
+    return { targets: targets, rdomain: own, missing: missing || null };
+  };
+
+  /** Add, update or remove the Merge into button of a card (only a tagged SUPP card has one). */
+  SideviewEngine.prototype.renderSuppButton = function (meta) {
+    var el = meta && meta.element;
+    if (!el) return;
+    var old = el.querySelector('[data-action="supp-merge"]');
+    if (!suppIsTag(meta.cdisc)) {
+      if (old) old.remove();
+      return;
+    }
+    var actions = el.querySelector('.sideview-card-header .sideview-card-actions') || el.querySelector('.sideview-card-actions');
+    if (!actions) return;
+    var info = this.suppTargets(meta);
+    var ts = info.targets;
+    var label = ts.length > 1 ? 'Merge into...' : 'Merge into ' + (ts.length ? ts[0].rdomain : info.rdomain);
+    var reason = null;
+    if (!ts.length) reason = info.missing ? meta.name + ' has no ' + info.missing + ' column' : 'No ' + info.rdomain + ' card on the canvas';
+    else if (ts.every(function (t) { return t.reason; })) reason = ts[0].reason;
+    var btn = old;
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.setAttribute('type', 'button');
+      btn.className = 'sideview-icon-btn sideview-supp-btn';
+      btn.setAttribute('data-action', 'supp-merge');
+      btn.setAttribute('data-sv-icon', 'merge');
+      btn.innerHTML = icon('merge');
+      var span = document.createElement('span');
+      span.className = 'sideview-supp-label';
+      btn.appendChild(span);
+      actions.insertBefore(btn, actions.firstElementChild || actions.children && actions.children[0] || null);
+    }
+    var lab = btn.querySelector('.sideview-supp-label');
+    if (lab) lab.textContent = label;
+    btn.setAttribute('aria-label', label);
+    if (ts.length > 1) btn.setAttribute('aria-haspopup', 'menu');
+    else btn.removeAttribute('aria-haspopup');
+    btn.disabled = !!reason;
+    if (reason) btn.setAttribute('disabled', '');
+    else btn.removeAttribute('disabled');
+    btn.title = reason || (ts.length > 1 ? 'Merge ' + meta.name + ' into a parent card (one column per QNAM)'
+      : 'Merge ' + meta.name + ' into ' + ts[0].name + ' (one column per QNAM)');
+  };
+
+  SideviewEngine.prototype.refreshSuppButtons = function () {
+    var self = this;
+    if (!this.cards) return;
+    this.cards.forEach(function (m) { self.renderSuppButton(m); });
+  };
+
+  /** A Merge into click: one target merges, several open the menu. */
+  SideviewEngine.prototype.onSuppButton = function (btn) {
+    if (!btn || btn.disabled) return;
+    var cardEl = btn.closest('.sideview-card');
+    var meta = cardEl ? this.cards.get(cardEl.dataset.cardId) : null;
+    if (!meta || !suppIsTag(meta.cdisc)) return;
+    var all = this.suppTargets(meta).targets;
+    var ts = all.filter(function (t) { return !t.reason; });
+    if (!ts.length) return;
+    if (ts.length === 1 && all.length === 1) {
+      this.mergeSupp(meta.name, ts[0].name, ts[0].rdomain);
+      return;
+    }
+    this.openSuppMenu(btn, meta);
+  };
+
+  /** The target menu of a SUPPQUAL card with several parents on the canvas. */
+  SideviewEngine.prototype.openSuppMenu = function (btn, meta) {
+    var self = this;
+    var existing = this._activePopover;
+    if (existing) {
+      var same = existing._sourceBtn === btn;
+      if (existing._closePopover) existing._closePopover();
+      if (same) return;
+    }
+    var menu = document.createElement('div');
+    menu.className = 'sideview-supp-menu';
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('aria-label', 'Merge ' + meta.name + ' into');
+    menu._sourceBtn = btn;
+    menu._sideviewOwner = this;
+    this.suppTargets(meta).targets.forEach(function (t) {
+      var item = document.createElement('button');
+      item.setAttribute('type', 'button');
+      item.className = 'sideview-supp-menu-item';
+      item.setAttribute('role', 'menuitem');
+      item.setAttribute('data-action', 'supp-merge-target');
+      item.setAttribute('data-supp-card', meta.name);
+      item.setAttribute('data-supp-parent', t.name);
+      item.setAttribute('data-supp-target', t.card);
+      item.setAttribute('data-rdomain', t.rdomain);
+      item.textContent = t.rdomain;
+      item.title = t.reason || 'Merge ' + meta.name + ' into ' + t.name;
+      if (t.reason) { item.disabled = true; item.setAttribute('disabled', ''); }
+      menu.appendChild(item);
+    });
+    var onDoc = function (evt) {
+      var t = evt.target;
+      if (!(menu.contains && menu.contains(t)) && t !== btn && !(btn.contains && btn.contains(t))) close();
+    };
+    var timer = setTimeout(function () { document.addEventListener('mousedown', onDoc, true); }, 10);
+    function close() {
+      clearTimeout(timer);
+      document.removeEventListener('mousedown', onDoc, true);
+      if (menu.parentNode) menu.remove();
+      if (self._activePopover === menu) self._activePopover = null;
+    }
+    menu._closePopover = close;
+    var host = this.overlay || this.container;
+    host.appendChild(menu);
+    this._activePopover = menu;
+    function reposition() {
+      if (!menu.parentNode) return;
+      var b = btn.getBoundingClientRect(), h = host.getBoundingClientRect();
+      var w = menu.offsetWidth || 120;
+      var hostW = host.clientWidth || h.width || 800;
+      menu.style.left = Math.max(8, Math.min(hostW - w - 8, b.right - h.left - w)) + 'px';
+      menu.style.top = (b.bottom - h.top + 4) + 'px';
+    }
+    menu._reposition = reposition;
+    reposition();
+  };
+
+  /** The RDOMAIN a parent card stands for in a SUPP card's merge targets. */
+  SideviewEngine.prototype.suppRdomain = function (suppName, parentName) {
+    var sm = this.cardMetaByName(suppName), pm = this.cardMetaByName(parentName);
+    var tag = sm && sm.cdisc;
+    var hit = pm && tag ? asArray(tag.merge_targets).filter(function (t) { return t && t.card === pm.id; })[0] : null;
+    if (hit && hit.rdomain) return String(hit.rdomain);
+    var d = tag && tag.domain ? String(tag.domain).toUpperCase() : String(suppName).toUpperCase();
+    return /^SUPP[A-Z]{2}$/.test(d) ? d.slice(4) : null;
+  };
+
+  /** The button, menu and Auto Map flow: check the merge, then add the step from the reply. */
+  SideviewEngine.prototype.mergeSupp = function (suppName, parentName, rdomain) {
+    return this.requestSuppCheck(parentName, suppName, null,
+      { mode: 'add', rdomain: rdomain || this.suppRdomain(suppName, parentName) });
+  };
+
+  /**
+   * Ask for a merge check of `suppName` into `parentName`. With `plan` (a supp step or a check's plan)
+   * it is a re-check: drift is measured against it. R answers in the gadget and modules; the widget
+   * computes it here. The latest request id per step key is kept in this.suppReq; older replies are dropped.
+   */
+  SideviewEngine.prototype.requestSuppCheck = function (parentName, suppName, plan, opts) {
+    opts = opts || {};
+    var key = suppKeyOf(parentName, suppName);
+    // 'peek': a check for the list view with no step to keep it on: nothing is stored
+    var mode = opts.mode || (plan ? 'check' : 'add');
+    var rdomain = opts.rdomain || this.suppRdomain(suppName, parentName);
+    var id = 'supp' + (++this._suppSeq);
+    this.suppReq[key] = id;
+    this.suppPending[id] = { key: key, parent: parentName, supp: suppName, rdomain: rdomain, mode: mode, quiet: !!opts.quiet,
+      list: !!opts.list };
+    if (this.hasR()) {
+      var req = { id: id, parent: parentName, supp: suppName };
+      // a named object as JSON text: R reads it with jsonlite (an unnamed plan would be dropped)
+      if (plan) req.plan = JSON.stringify(suppPlanOf(plan));
+      // the step's (or the button's) RDOMAIN, a hint only: R takes it when the SUPP card's tags allow
+      // it (or the card has no tags, cdisc = FALSE), so a re-check does not fall back to the name
+      if (rdomain) req.rdomain = String(rdomain);
+      this.sendSuppRequest(req, 0);
+      return id;
+    }
+    var d = this.localSuppCheck(parentName, suppName, rdomain, plan);
+    d.id = id;
+    // answered inside the render that asked: that render draws the result
+    this._suppSync = (this._suppSync || 0) + 1;
+    try { this.onSuppCheck(d); } finally { this._suppSync -= 1; }
+    return id;
+  };
+
+  // Shiny.setInputValue appears only once the session connects; retry until then.
+  SideviewEngine.prototype.sendSuppRequest = function (req, attempt) {
+    var self = this;
+    if (this.send('supp_check_request', req)) return;
+    if (attempt >= 40 || !this.container.isConnected) {
+      // the first attempt runs inside the render that asked: answer after it
+      var self0 = this;
+      setTimeout(function () { self0.onSuppCheck({ id: req.id, error: 'The R session is not connected.' }); }, 0);
+      return;
+    }
+    setTimeout(function () { self.sendSuppRequest(req, attempt + 1); }, 250);
+  };
+
+  /** Rows of a card as objects, with its column names and R classes (the widget holds every row). */
+  SideviewEngine.prototype.cardRows = function (name) {
+    var cols = this.cardColNames(name);
+    if (!cols) return { error: 'Table ' + name + ' is not on the canvas.' };
+    var x = this.cardColumns(name, cols);
+    if (x.error) return x;
+    var n = cols.length ? x.cols[cols[0]].length : 0;
+    var rows = new Array(n);
+    for (var i = 0; i < n; i++) {
+      var o = {};
+      for (var k = 0; k < cols.length; k++) o[cols[k]] = x.cols[cols[k]][i];
+      rows[i] = o;
+    }
+    return { rows: rows, cols: cols, types: x.types || {} };
+  };
+
+  SideviewEngine.prototype.localSuppCheck = function (parentName, suppName, rdomain, plan) {
+    var p = this.cardRows(parentName), s = this.cardRows(suppName);
+    if (p.error || s.error) return { error: p.error || s.error };
+    var pm = this.cardMetaByName(parentName), sm = this.cardMetaByName(suppName);
+    var pel = this.cardElByName(parentName), sel = this.cardElByName(suppName);
+    var lazyOf = function (name, el) {
+      return el && el.dataset && el.dataset.lazy ? { name: name, kind: String(el.dataset.lazy) } : null;
+    };
+    // the first lazy table, the parent before the SUPP card (R names it so); a preview-only card
+    // (lazy, truncated or capped) is checked on its rows alone
+    var lazy = lazyOf(parentName, pel) || lazyOf(suppName, sel);
+    var preview = rowsBasis(pel) === 'preview' || rowsBasis(sel) === 'preview';
+    // the double columns the widget's JSON cannot give back exactly, per card (R's col_inexact); a
+    // card without the list gives none, and combine_supp() then trusts no double column of it
+    var inexactOf = function (m) { return m && m.colInexact !== undefined && m.colInexact !== null ? asArray(m.colInexact) : undefined; };
+    return global.SideviewPipeline.suppCheck(p.rows, s.rows, {
+      parentName: parentName, suppName: suppName, rdomain: rdomain,
+      parentTypes: p.types, parentCols: p.cols, suppTypes: s.types, suppCols: s.cols,
+      plan: plan ? suppPlanOf(plan) : null,
+      rounded: true, inexact: { parent: inexactOf(pm), supp: inexactOf(sm) },
+      lazy: lazy, preview: preview
+    });
+  };
+
+  /**
+   * The browser's part of the clash rule (design §8): a QNAM that the parent's chain already has at
+   * the step (an earlier mutate, rename or merge) or that an earlier enabled merge into the same parent
+   * adds is a clash too, and the check's status becomes error. `last`: the step is (re)added last.
+   */
+  SideviewEngine.prototype.widenSuppClashes = function (d, table, key, last) {
+    var qn = d.plan.qnams.map(function (q) { return q && q.qnam !== undefined && q.qnam !== null ? String(q.qnam) : ''; });
+    var steps = this.pipeline.steps;
+    var at = -1;
+    for (var i = 0; i < steps.length; i++) if (steps[i].key === key) at = i;
+    var known = this.pipeline.columnsBefore(table, this.cardColNames(table) || [], key, last) || [];
+    steps.forEach(function (s, j) {
+      if (s.kind !== 'supp' || s.table !== table || s.key === key || s.enabled === false) return;
+      if (!last && at >= 0 && j > at) return;
+      (s.qnams || []).forEach(function (q) { if (known.indexOf(q.qnam) < 0) known.push(q.qnam); });
+    });
+    var added = false;
+    qn.forEach(function (q) {
+      if (q && known.indexOf(q) >= 0 && d.clashes.indexOf(q) < 0) { d.clashes.push(q); added = true; }
+    });
+    if (added) {
+      d.status = 'error';
+      // the merge now stops (rule 1): the field says so, whatever the check answered
+      var was = d.combine_supp || null;
+      d.combine_supp = { ok: false, reason: global.SideviewPipeline.combineSuppStopReason(d, table),
+        prep: (was && was.prep) || COMBINE_PREP0, installed: was ? was.installed : null };
+    }
+    return d;
+  };
+
+  /** A sideview_supp_check reply (from R, or the widget's own check). */
+  SideviewEngine.prototype.onSuppCheck = function (data) {
+    if (!data || data.id === undefined || data.id === null) return;
+    var id = String(data.id);
+    var ctx = this.suppPending[id];
+    if (!ctx) return;
+    delete this.suppPending[id];
+    // only the latest request for a step counts
+    if (this.suppReq[ctx.key] !== id) return;
+    delete this.suppReq[ctx.key];
+    var P = global.SideviewPipeline;
+    if (data.error) {
+      var msg = String(data.error);
+      if (ctx.mode === 'add' || ctx.mode === 'peek') {
+        if (ctx.mode === 'add') this.showToast('Merge ' + ctx.supp + ' into ' + ctx.parent + ': ' + msg, 'danger');
+        this.listHook('onSuppCheck', { error: msg }, ctx.key, !!ctx.list);
+        return;
+      }
+      this.storeSuppCheck(ctx.key, { error: msg });
+    } else {
+      var d = suppNormalize(data);
+      delete d.id;
+      delete d.ns;
+      if (ctx.mode === 'peek') {
+        this.widenSuppClashes(d, ctx.parent, ctx.key, true);
+        this.listHook('onSuppCheck', d, ctx.key, !!ctx.list);
+        return;
+      }
+      if (ctx.mode === 'add') {
+        this.widenSuppClashes(d, ctx.parent, ctx.key, true);
+        // stored first: adding the step renders the pipeline, which reads it
+        this.storeSuppCheck(ctx.key, d);
+        this.reportFocus = { kind: 'supp', id: ctx.key };
+        this.announceSupp(ctx, d);
+        this.pipeline.add(P.suppStep(ctx.parent, ctx.supp, ctx.rdomain, d.plan), 'supp');
+        if (d.status === 'error') this.showToast('Merge ' + ctx.supp + ' into ' + ctx.parent + ': ' + this.suppStops(d, ctx.parent), 'warning', null, { silent: !ctx.quiet });
+        this.renderJoinCheck();
+        this.listHook('onSuppCheck', d, ctx.key, !!ctx.list);
+        return;
+      }
+      var step = this.pipeline.steps.filter(function (s) { return s.key === ctx.key; })[0];
+      if (!step) return;
+      this.widenSuppClashes(d, ctx.parent, ctx.key, false);
+      this.storeSuppCheck(ctx.key, d);
+    }
+    this.announceSupp(ctx, this.suppChecks[ctx.key]);
+    // a quiet check answered synchronously is drawn by the render that asked; a reply from R comes
+    // later and is drawn now (the stored check stops the render from asking again)
+    if (ctx.quiet && this._suppSync) return;
+    this.renderPipeline();
+    this.renderJoinCheck();
+    this.listHook('onSuppCheck', this.suppChecks[ctx.key], ctx.key, !!ctx.list);
+  };
+
+  SideviewEngine.prototype.announceSupp = function (ctx, chk) {
+    // the list view speaks for its own checks
+    if (!chk || ctx.quiet || ctx.list) return;
+    try {
+      this.announce(global.SideviewPipeline.saySupp(chk, ctx.parent, ctx.supp)[0], { assertive: !!chk.error });
+    } catch (e) { /* silent */ }
+  };
+
+  /** The stored check of a supp step; asks for one (with the step's plan) when there is none. */
+  SideviewEngine.prototype.suppCheckFor = function (s) {
+    var key = s.key || suppKeyOf(s.table, s.supp);
+    if (this.suppChecks[key]) return this.suppChecks[key];
+    if (this.suppReq[key] || s.enabled === false) return null;
+    if (!this.cardElByName(s.table) || !this.cardElByName(s.supp)) return null;
+    this.requestSuppCheck(s.table, s.supp, s, { mode: 'check', rdomain: s.rdomain, quiet: true });
+    return this.suppChecks[key] || null;
+  };
+
+  /** Why a merge would stop: repeats, clashes, two-level QNAMs. */
+  SideviewEngine.prototype.suppStops = function (d, table) {
+    var parts = [];
+    if (d.repeats && d.repeats.n > 0) {
+      var qs = [];
+      d.repeats.samples.forEach(function (r) { if (r && r.QNAM && qs.indexOf(String(r.QNAM)) < 0) qs.push(String(r.QNAM)); });
+      parts.push((qs.length ? qs.join(', ') : 'a QNAM') + (qs.length > 1 ? ' repeat' : ' repeats') + ' for ' +
+        suppCount(d.repeats.n, 'record', 'records'));
+    }
+    if (d.clashes.length) parts.push(d.clashes.join(', ') + ' already in ' + table);
+    if (d.two_level.length) parts.push(d.two_level.join(', ') + ' on two IDVAR levels');
+    return parts.length ? parts.join('; ') : 'the merge check failed';
+  };
+
+  // {text, status, drift, title} for the step line.
+  SideviewEngine.prototype.suppDiagState = function (s) {
+    var d = this.suppCheckFor(s);
+    if (!d) return { text: 'Checking the merge…', status: 'pending' };
+    if (d.error) return { text: 'Merge check unavailable', status: 'pending', title: d.error };
+    if (d.drift && d.drift.stale) return { text: 'Merge needs refreshing', status: 'warn', drift: true };
+    if (d.status === 'error') return { text: 'stops: ' + this.suppStops(d, s.table), status: 'error' };
+    var fmt = global.SideviewPipeline.fmtN;
+    var t = fmt(d.n_matched) + ' of ' + fmt(d.n_supp) + ' SUPP rows matched';
+    if (d.n_orphan > 0) t += ' · ' + suppCount(d.n_orphan, 'orphan SUPP row', 'orphan SUPP rows');
+    if (d.bad_idvarval.n > 0) t += ' · ' + suppCount(d.bad_idvarval.n, 'bad IDVARVAL', 'bad IDVARVALs');
+    if (d.status === 'warning' && !(d.n_orphan > 0) && !(d.bad_idvarval.n > 0) && d.n_other_rdomain > 0) {
+      t += ' · ' + suppCount(d.n_other_rdomain, 'other-RDOMAIN row', 'other-RDOMAIN rows');
+    }
+    // the pharmaverse style says what the code does; the step's one decision is combineSuppFor()
+    if (this.pipeline.style === 'pharmaverse') {
+      var cf = this.pipeline.combineSuppFor(s);
+      if (cf.ok) {
+        // orphans and bad IDVARVALs make combine_supp() warn
+        if (d.n_orphan > 0 || d.bad_idvarval.n > 0) t += ' (combine_supp() warns)';
+        t += d.combine_supp && d.combine_supp.installed === false ? ' · needs metatools 0.3.0 or later to run' :
+          ' · combine_supp()';
+      } else if (cf.reason) {
+        t += ' · dplyr: ' + cf.reason;
+      }
+    }
+    return { text: t, status: d.status === 'warning' ? 'warn' : 'ok' };
+  };
+
+  /** The §4.5 step line: `merge SUPPAE (3 QNAMs on AESEQ) · 14 of 14 SUPP rows matched`. */
+  SideviewEngine.prototype.suppLineText = function (s) {
+    return this.pipeline.describe(s) + ' · ' + this.suppDiagState(s).text;
+  };
+
+  SideviewEngine.prototype.suppDiagLine = function (s) {
+    if (s.enabled === false && !this.suppChecks[s.key]) return '';
+    var st = this.suppDiagState(s);
+    if (st.status === 'pending') {
+      return '<button type="button" class="sideview-step-diag is-pending" data-step-action="supp-diag" title="' +
+        escapeHtml(st.title || 'Show the merge check') + '"><span>' +
+        escapeHtml(st.text) + '</span></button>';
+    }
+    var html = '<button type="button" class="sideview-step-diag is-' + st.status + '" data-step-action="supp-diag"' +
+      ' title="Show the merge check">' + icon(st.status === 'ok' ? 'check' : 'alert') +
+      '<span>' + escapeHtml(st.text) + '</span></button>';
+    if (st.drift) {
+      html += '<button type="button" class="sideview-step-refresh" data-step-action="supp-refresh"' +
+        ' title="Plan the merge again from the data">Refresh</button>';
+    }
+    return html;
+  };
+
+  /** Open the merge check at the top of the Discrepancy tab, and check again (with the plan). */
+  SideviewEngine.prototype.showSuppCheck = function (stepId) {
+    var s = this.pipeline.find(stepId);
+    if (!s || s.kind !== 'supp') return;
+    this.reportFocus = { kind: 'supp', id: s.key };
+    this.activateDrawerTab('discrepancy');
+    // the old result stays on screen until the new one comes
+    if (!this.suppReq[s.key] && s.enabled !== false) {
+      this.requestSuppCheck(s.table, s.supp, s, { mode: 'check', rdomain: s.rdomain });
+    }
+    this.renderJoinCheck();
+  };
+
+  /** Refresh: replace the step's plan with the one the last check found (one undo step). */
+  SideviewEngine.prototype.refreshSuppStep = function (stepId) {
+    var s = this.pipeline.find(stepId);
+    if (!s || s.kind !== 'supp') return false;
+    var d = this.suppChecks[s.key];
+    if (!d || d.error || !d.plan) return false;
+    var next = global.SideviewPipeline.suppStep(s.table, s.supp, s.rdomain, d.plan);
+    d.drift = { stale: false, reasons: [] };
+    this.syncSuppCombine(s.key);
+    this.reportFocus = { kind: 'supp', id: s.key };
+    this.pipeline.update(s.id, { keys: next.keys, idvars: next.idvars, qnams: next.qnams, rdomain_col: next.rdomain_col });
+    this.renderJoinCheck();
+    return true;
+  };
+
+  /** Drop the merge checks (and pending replies) of steps that read this card (`null`: all of them). */
+  SideviewEngine.prototype.forgetSuppChecks = function (name) {
+    var self = this;
+    var touches = function (key) {
+      if (name === null || name === undefined) return true;
+      try { var k = JSON.parse(key); return k[1] === name || k[2] === name; } catch (e) { return false; }
+    };
+    var dropped = Object.keys(this.suppChecks).filter(touches);
+    dropped.forEach(function (k) { delete self.suppChecks[k]; });
+    Object.keys(this.suppReq).forEach(function (k) { if (touches(k)) delete self.suppReq[k]; });
+    // a reply to a forgotten request is dropped (its id is no longer pending)
+    Object.keys(this.suppPending).forEach(function (id) {
+      if (touches(self.suppPending[id].key)) delete self.suppPending[id];
+    });
+    // last: telling the pipeline renders it, and the render may ask for a new check
+    dropped.forEach(function (k) { self.pipeline.setSuppCheck(k, null); });
+  };
+
+  // A join step the engine has not seen before takes the top of the Discrepancy tab.
+  SideviewEngine.prototype.noteNewJoins = function () {
+    var self = this;
+    this.pipeline.steps.forEach(function (s) {
+      if (s.kind !== 'join' || self._seenJoins[s.id]) return;
+      self._seenJoins[s.id] = true;
+      self.reportFocus = { kind: 'join', id: s.id };
+    });
+  };
+
+  /**
+   * The panel's combine_supp(): yes / combine_supp(): no, <reason> line, in both styles: whether
+   * the pharmaverse style would write combine_supp() for this merge (the check's field, then rule 6).
+   * Not part of saySupp(), which is the twin of R's sv_say_supp().
+   */
+  SideviewEngine.prototype.combineSuppLine = function (s, d) {
+    var f = combineSuppOf(d);
+    if (!f) return '';
+    var ok = f.ok === true, reason = f.reason === undefined || f.reason === null ? '' : String(f.reason);
+    if (ok) {
+      var ap = this.pipeline.combineSuppApplies(s);
+      if (!ap.ok) { ok = false; reason = ap.reason; }
+    }
+    return '<p class="sideview-suppcheck-combine">' +
+      escapeHtml('combine_supp(): ' + (ok ? 'yes' : 'no' + (reason ? ', ' + reason : ''))) + '</p>';
+  };
+
+  /** The merge check report (design §4.5) in the Discrepancy tab's top box. */
+  SideviewEngine.prototype.renderSuppCheck = function (box, s) {
+    var esc = escapeHtml;
+    var fmt = global.SideviewPipeline.fmtN;
+    var d = this.suppCheckFor(s);
+    var title = 'Merge check: ' + String(s.supp).toUpperCase() + ' into ' + s.table;
+    box.className = 'sideview-joincheck sideview-suppcheck';
+    box.setAttribute('data-report', 'supp');
+    if (!d) {
+      box.innerHTML = '<p class="sideview-joincheck-title sideview-suppcheck-title">' + esc('Checking the merge of ' + s.supp + ' into ' + s.table + '…') + '</p>';
+      return;
+    }
+    if (d.error) {
+      box.innerHTML = '<p class="sideview-joincheck-title sideview-suppcheck-title">Merge check unavailable</p><p class="sideview-suppcheck-error">' + esc(d.error) + '</p>';
+      return;
+    }
+    box.classList.add('is-' + (d.status === 'warning' ? 'warn' : d.status));
+    var preview = rowsBasis(this.cardElByName(s.table)) === 'preview' || rowsBasis(this.cardElByName(s.supp)) === 'preview';
+    var sample = function (r) {
+      var v = function (x) { return x === null || x === undefined ? 'NA' : String(x); };
+      return [v(r.USUBJID), r.IDVAR === '' ? '(subject)' : v(r.IDVAR), v(r.IDVARVAL), v(r.QNAM)].join(' ');
+    };
+    var samples = function (head, list) {
+      return list.length ? '<p class="sideview-suppcheck-subtitle">' + esc(head) + '</p><ul class="sideview-suppcheck-samples">' +
+        list.map(function (r) { return '<li><code>' + esc(sample(r || {})) + '</code></li>'; }).join('') + '</ul>' : '';
+    };
+    var problems = [];
+    if (d.repeats.n > 0) {
+      var qs = [];
+      d.repeats.samples.forEach(function (r) { if (r && r.QNAM && qs.indexOf(String(r.QNAM)) < 0) qs.push(String(r.QNAM)); });
+      problems.push((qs.length ? qs.join(', ') : 'A QNAM') + (qs.length > 1 ? ' repeat' : ' repeats') + ' for ' +
+        suppCount(d.repeats.n, 'record', 'records') + ': the code would stop');
+    }
+    if (d.clashes.length) problems.push(d.clashes.join(', ') + ' already in ' + s.table + ': the code would stop');
+    if (d.two_level.length) problems.push(d.two_level.join(', ') + ' on two IDVAR levels: the code would stop');
+    if (d.bad_idvarval.n > 0) {
+      problems.push(suppCount(d.bad_idvarval.n, 'IDVARVAL value does not', 'IDVARVAL values do not') +
+        ' convert to the key type: dropped');
+    }
+    var keyCols = [];
+    d.plan.keys.concat(d.plan.idvars.map(function (v) { return v && v.idvar; })).forEach(function (c) {
+      if (c && keyCols.indexOf(String(c)) < 0) keyCols.push(String(c));
+    });
+    var newCols = d.columns.map(function (c) { return String(c && c.name); });
+    var shown = keyCols.concat(newCols.filter(function (c) { return keyCols.indexOf(c) < 0; }));
+    var cell = function (v) {
+      return v === null || v === undefined ? '<td class="is-na">NA</td>' : '<td>' + esc(v) + '</td>';
+    };
+    var html = [
+      '<p class="sideview-joincheck-title sideview-suppcheck-title">' + esc(title) + '</p>',
+      preview ? '<p class="sideview-basis-note sideview-suppcheck-basis">Preview rows</p>' : '',
+      d.drift.stale ? '<div class="sideview-suppcheck-drift"><span>Merge needs refreshing</span>' +
+        '<ul>' + d.drift.reasons.map(function (r) { return '<li>' + esc(r) + '</li>'; }).join('') + '</ul>' +
+        '<button type="button" class="sideview-suppcheck-refresh" data-supp-refresh="' + esc(s.id) + '">Refresh</button></div>' : '',
+      problems.length ? '<ul class="sideview-joincheck-list sideview-suppcheck-problems">' +
+        problems.map(function (t) { return '<li>' + esc(t) + '</li>'; }).join('') + '</ul>' : '',
+      this.combineSuppLine(s, d),
+      '<dl class="sideview-joincheck-stats sideview-suppcheck-stats">',
+      '<dt>' + esc(s.table + ' rows') + '</dt><dd>' + esc(fmt(d.n_parent)) + '</dd>',
+      '<dt>SUPP rows</dt><dd>' + esc(fmt(d.n_supp)) + '</dd>',
+      '<dt>Matched</dt><dd>' + esc(fmt(d.n_matched)) + '</dd>',
+      '<dt>Orphaned</dt><dd>' + esc(fmt(d.n_orphan)) + '</dd>',
+      '<dt>Other RDOMAIN rows</dt><dd>' + esc(fmt(d.n_other_rdomain)) + '</dd>',
+      '</dl>',
+      this.deriveOffersHtml(d.derive_offers),
+      samples('Orphaned SUPP rows', d.orphan_samples),
+      samples('Repeated SUPP rows', d.repeats.samples),
+      samples('IDVARVAL values that do not convert', d.bad_idvarval.samples),
+      d.columns.length ? '<p class="sideview-suppcheck-subtitle">New columns</p><ul class="sideview-suppcheck-columns">' +
+        d.columns.map(function (c) {
+          var lab = c && c.label !== null && c.label !== undefined ? String(c.label) : '';
+          return '<li><code>' + esc(c && c.name) + '</code>' + (lab ? '<span>' + esc(lab) + '</span>' : '') + '</li>';
+        }).join('') + '</ul>' : '',
+      d.preview.length ? '<p class="sideview-suppcheck-subtitle">' + esc('Preview of ' + s.table + ' after the merge') + '</p>' +
+        '<table class="sideview-suppcheck-preview"><thead><tr>' +
+        shown.map(function (c) { return '<th scope="col">' + esc(c) + '</th>'; }).join('') + '</tr></thead><tbody>' +
+        d.preview.map(function (r) {
+          r = r || {};
+          return '<tr>' + shown.map(function (c) { return cell(r[c]); }).join('') + '</tr>';
+        }).join('') + '</tbody></table>' : ''
     ];
     box.innerHTML = html.join('');
   };
@@ -3823,7 +6856,7 @@ function sendToShiny(name, value) {
 
   /** Send an input that only the gadget's R session handles; warn (never claim success) without one. */
   SideviewEngine.prototype.sendToR = function (name, value, label) {
-    if (this.isGadget() && sendToShiny(name, value)) return true;
+    if (this.isGadget() && this.send(name, value)) return true;
     this.showToast(label + ' needs the R session (run sideview() from R). Use Copy instead.', 'warning');
     return false;
   };
@@ -3836,7 +6869,7 @@ function sendToShiny(name, value) {
     var sig = JSON.stringify([table, column]);
     if (this.colProfiles[sig]) return this.colProfiles[sig];
     if (this.colProfilePending[sig]) return null;
-    if (this.isGadget()) {
+    if (this.hasR()) {
       this.colProfilePending[sig] = true;
       this.requestColumnProfile({ id: sig, table: table, column: column }, 0);
       return null;
@@ -3850,11 +6883,12 @@ function sendToShiny(name, value) {
 
   SideviewEngine.prototype.requestColumnProfile = function (req, attempt) {
     var self = this;
-    if (sendToShiny('column_profile_request', req)) return;
+    if (self.send('column_profile_request', req)) return;
     if (attempt >= 40 || !this.container.isConnected) {
       delete this.colProfilePending[req.id];
       this.colProfiles[req.id] = { error: 'The R session did not answer.' };
       this.renderInspector();
+      this.listHook('onColumnProfile', { id: req.id, error: 'The R session did not answer.' });
       return;
     }
     setTimeout(function () { self.requestColumnProfile(req, attempt + 1); }, 250);
@@ -3871,7 +6905,14 @@ function sendToShiny(name, value) {
     }
     this.colProfiles[data.id] = data;
     var t = this.inspectTarget;
+    // spoken only for the column now being inspected, never for a stray or earlier reply
+    if (t && !data.error && JSON.stringify([t.table, t.column]) === data.id) {
+      try {
+        this.announce(global.SideviewPipeline.sayProfile(data, t.column)[0]);
+      } catch (e) { /* silent */ }
+    }
     if (t && JSON.stringify([t.table, t.column]) === data.id) this.renderInspector();
+    this.listHook('onColumnProfile', data);
   };
 
   // Variable label from R (haven/labelled `label` attribute), sent with widget cards.
@@ -3879,6 +6920,15 @@ function sendToShiny(name, value) {
     var labels = null;
     this.cards.forEach(function (c) { if (c.name === table) labels = c.colLabels; });
     return labels && labels[column] ? String(labels[column]) : null;
+  };
+
+  // "<domain> · <dataset label>" under the card picker, for a tagged card.
+  SideviewEngine.prototype.inspectorDatasetHtml = function (table) {
+    var tag = null;
+    this.cards.forEach(function (c) { if (c.name === table) tag = c.cdisc; });
+    if (!tag || !tag.domain) return '';
+    var text = [tag.domain, tag.label].filter(Boolean).join(' · ');
+    return '<p class="sideview-inspect-dataset">' + escapeHtml(text) + '</p>';
   };
 
   SideviewEngine.prototype.renderInspector = function () {
@@ -3896,15 +6946,19 @@ function sendToShiny(name, value) {
     this.inspectTarget = { table: schema.name, column: column };
     var p = this.columnProfileFor(schema.name, column);
     var body;
-    if (!p) body = '<p class="sideview-drawer-desc">Profiling ' + escapeHtml(column) + '…</p>';
+    if (!p) {
+      body = '<p class="sideview-drawer-desc">' + (isFullLazy(this.cardElByName(schema.name)) ?
+        'Checking the whole table…' : 'Profiling ' + escapeHtml(column) + '…') + '</p>';
+    }
     else if (p.error) body = '<p class="sideview-drawer-desc">' + escapeHtml(p.error) + '</p>';
-    else body = this.profileHtml(column, p);
+    else body = this.profileHtml(column, p, schema.name);
     pane.innerHTML = '<div class="sideview-inspector">' +
       '<div class="sideview-inspect-pick">' +
       '<label class="sideview-builder-field">Table <select data-inspect="table">' +
       optionList(schemas.map(function (s) { return s.name; }), schema.name) + '</select></label>' +
       '<label class="sideview-builder-field">Column <select data-inspect="column">' +
       optionList(names, column) + '</select></label></div>' +
+      this.inspectorDatasetHtml(schema.name) +
       '<div class="sideview-inspect-body" aria-live="polite">' + body + '</div>' +
       '<div class="sideview-builder-actions">' +
       '<button type="button" class="sideview-btn" data-action="export-codebook" title="One row per column of every table, as CSV">' +
@@ -3917,10 +6971,14 @@ function sendToShiny(name, value) {
     if (!isFinite(v)) return String(v);
     var a = Math.abs(v);
     if (a !== 0 && (a >= 1e9 || a < 1e-3)) return v.toPrecision(4);
-    return Number(v.toPrecision(6)).toLocaleString('en-US', { maximumFractionDigits: 6 });
+    // Whole numbers in full; otherwise about 4 significant digits, keeping every integer digit
+    // and at least one decimal (5.33789 -> 5.338, 0.012345 -> 0.01235, 1234.567 -> 1,234.6).
+    if (Number.isInteger(v)) return v.toLocaleString('en-US');
+    var dp = Math.min(6, Math.max(1, 3 - Math.floor(Math.log10(a))));
+    return v.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: dp });
   }
 
-  SideviewEngine.prototype.profileHtml = function (column, p) {
+  SideviewEngine.prototype.profileHtml = function (column, p, table) {
     var esc = escapeHtml;
     var fmt = function (n) { return Number(n).toLocaleString('en-US'); };
     var rows = [
@@ -3942,6 +7000,8 @@ function sendToShiny(name, value) {
     var html = '<div class="sideview-inspect-head"><span class="sideview-inspect-name">' + esc(column) + '</span>' +
       '<span class="sideview-inspect-kind">' + esc(p['class'] || p.kind) + '</span></div>';
     if (p.label) html += '<p class="sideview-inspect-label">' + esc(p.label) + '</p>';
+    // profiled fewer rows than the table has (a preview of a larger table)
+    if (table) html += basisNoteHtml([{ n: p.n, total: tableRows(this.cardElByName(table)), name: table }]);
     html += '<dl class="sideview-inspect-stats">' + rows.map(function (r) {
       return '<div><dt>' + r[0] + '</dt><dd>' + r[1] + '</dd></div>';
     }).join('') + '</dl>';
@@ -3987,19 +7047,101 @@ function sendToShiny(name, value) {
       escapeHtml(fmtNum(h.breaks[h.breaks.length - 1])) + '</span></figcaption></figure>';
   };
 
+  // ---- CDISC tags -----------------------------------------------------------------
+
+  function parseJsonAttr(el, attr) {
+    var raw = el.getAttribute ? el.getAttribute(attr) : null;
+    if (!raw) return null;
+    try { return JSON.parse(raw); } catch (err) { return null; }
+  }
+
+  // Tooltip of the domain badge (spec 7): "<label> · <standard> <class>", the evidence lines,
+  // then "supplements <parent>". Plain text: it goes into the title property.
+  function cdiscTitle(tag) {
+    var kind = [tag.standard, tag['class']].filter(Boolean).join(' ');
+    var head = [tag.label, kind].filter(Boolean).join(' \u00b7 ');
+    var lines = head ? [head] : [];
+    var ev = tag.evidence;
+    if (typeof ev === 'string') ev = [ev];
+    if (Array.isArray(ev)) ev.forEach(function (e) { if (e !== null && e !== undefined && e !== '') lines.push(String(e)); });
+    if (tag.parent) lines.push('supplements ' + tag.parent);
+    return lines.join('\n');
+  }
+
+  /**
+   * Create, update or remove the domain badge in a card's title bar (after the name) from
+   * cardMeta.cdisc, and keep el.dataset.cdiscDomain in step (removed when untagged).
+   * The domain and the title are set as text, never as markup.
+   */
+  SideviewEngine.prototype.renderCdiscBadge = function (cardMeta) {
+    var el = cardMeta && cardMeta.element;
+    if (!el) return;
+    var tag = cardMeta.cdisc && cardMeta.cdisc.domain ? cardMeta.cdisc : null;
+    var old = el.querySelector('.sideview-badge-cdisc');
+    this.renderSuppButton(cardMeta);
+    if (!tag) {
+      if (old) old.remove();
+      delete el.dataset.cdiscDomain;
+      return;
+    }
+    var std = String(tag.standard || '').toLowerCase();
+    var badge = old;
+    if (!badge) {
+      badge = document.createElement('span');
+      var titleEl = el.querySelector('.sideview-card-header .sideview-card-title');
+      var group = titleEl && titleEl.parentNode;
+      if (!group) return;
+      group.insertBefore(badge, titleEl.nextSibling);
+    }
+    badge.className = 'sideview-badge sideview-badge-cdisc' + (/^(sdtm|send|adam)$/.test(std) ? ' sv-cdisc-' + std : '');
+    badge.textContent = String(tag.domain);
+    badge.title = cdiscTitle(tag);
+    el.dataset.cdiscDomain = String(tag.domain);
+  };
+
+  /** Apply a sideview_cdisc_update: {card_id: tag | null}. An unknown card id is ignored. */
+  SideviewEngine.prototype.setCdiscTags = function (tags) {
+    if (!tags || typeof tags !== 'object') return;
+    var self = this, touched = false;
+    Object.keys(tags).forEach(function (id) {
+      var meta = self.cards.get(id);
+      if (!meta) return;
+      meta.cdisc = tags[id] || null;
+      self.renderCdiscBadge(meta);
+      touched = true;
+    });
+    if (touched) {
+      // a parent's tag decides the other cards' Merge into buttons too
+      this.refreshSuppButtons();
+      this.renderInspector();
+    }
+  };
+
+  /** The CDISC domain tagged on the card with this name, or null. */
+  SideviewEngine.prototype.cardDomain = function (name) {
+    var el = this.cardElByName(name);
+    var d = el && el.dataset ? el.dataset.cdiscDomain : null;
+    return d ? d : null;
+  };
+
   /** Export codebook: R writes the file in the gadget; the widget downloads a CSV. */
   SideviewEngine.prototype.exportCodebook = function () {
-    if (this.isGadget()) {
-      if (!sendToShiny('codebook_export', Date.now())) this.showToast('The R session is not connected.', 'warning');
+    // a module is R-backed too (lazy tables, full data) but downloads the CSV in the browser
+    if (this.isGadget() || (typeof this.options.ns === 'string' && this.hasR())) {
+      if (!this.send('codebook_export', Date.now())) this.showToast('The R session is not connected.', 'warning');
       return;
     }
     var P = global.SideviewPipeline, self = this, rows = [];
     this.tableSchemas().forEach(function (s) {
       var x = self.cardColumns(s.name, s.columns.map(function (c) { return c.name; }));
       if (x.error) return;
+      // a lazy card holds a preview: n is the whole table's row count, rows_profiled the preview's
+      var el = self.cardElByName(s.name);
+      var total = el && el.dataset.lazy ? tableRows(el) : NaN;
       s.columns.forEach(function (c, j) {
         rows.push(P.codebookRow(s.name, c.name, j + 1, x.cols[c.name], x.types[c.name] || c.type,
-          { label: self.columnLabel(s.name, c.name) }));
+          { label: self.columnLabel(s.name, c.name), nTotal: isNaN(total) ? null : total,
+            domain: self.cardDomain(s.name) }));
       });
     });
     if (!rows.length) { this.showToast('No tables to describe.', 'warning'); return; }
@@ -4045,29 +7187,50 @@ function sendToShiny(name, value) {
     }
   }
 
+  // The header sort and filter a card shows, as state stores them: { sorts: [], filters: [] }.
+  function cardViewOf(el) {
+    var vt = el && el._virtualTable;
+    var sorts = [], filters = [];
+    if (vt && vt.sortState && vt.sortState.colName && vt.sortState.direction && vt.sortState.direction !== 'none') {
+      sorts.push({ col: vt.sortState.colName, dir: vt.sortState.direction });
+    }
+    if (vt && vt.currentFilter && vt.currentFilter.colName) {
+      filters.push({ col: vt.currentFilter.colName, op: vt.currentFilter.operator, val: String(vt.currentFilter.value) });
+    }
+    return { sorts: sorts, filters: filters };
+  }
+
   SideviewEngine.prototype.getState = function () {
+    var self = this;
     var pz = this.panzoom;
     var pan = pz && pz.getPan ? pz.getPan() : { x: 0, y: 0 };
     var cards = [];
+    var access = this.accessOn();
     this.cards.forEach(function (card) {
       var el = card.element;
       if (!el) return;
       var w = el.offsetWidth, h = el.offsetHeight;
-      if (el.classList.contains('is-maximized') && el._svRestore) {
+      // the list view hides the canvas: the size the card had is kept in _hiddenGeom
+      var hg = self._hiddenGeom && self._hiddenGeom[card.id];
+      if (!w && hg) w = hg.w;
+      if (!h && hg) h = hg.h;
+      var userSized = el.getAttribute('data-sv-user-sized') === 'true';
+      // With the Accessible canvas on an auto card shows larger than its frozen size: the state keeps
+      // the default canvas's size (the inline one), so a save opened with the switch off is the old layout.
+      var accessAuto = access && !userSized && el.classList.contains('sv-sized') &&
+        !el.classList.contains('is-maximized') && !el.classList.contains('is-minimized');
+      if (accessAuto) {
+        w = parseFloat(el.style.width) || w;
+        h = parseFloat(el.style.height) || h;
+      } else if (el.classList.contains('is-maximized') && el._svRestore) {
         w = parseFloat(el._svRestore.style.width) || null;
         h = parseFloat(el._svRestore.style.height) || null;
       } else if (el.classList.contains('is-minimized')) {
         h = parseFloat(el._svRestoreHeight) || null;
       }
-      var vt = el._virtualTable;
-      var sorts = [], filters = [];
-      if (vt && vt.sortState && vt.sortState.colName && vt.sortState.direction && vt.sortState.direction !== 'none') {
-        sorts.push({ col: vt.sortState.colName, dir: vt.sortState.direction });
-      }
-      if (vt && vt.currentFilter && vt.currentFilter.colName) {
-        filters.push({ col: vt.currentFilter.colName, op: vt.currentFilter.operator, val: String(vt.currentFilter.value) });
-      }
-      cards.push({
+      var view = cardViewOf(el);
+      var sorts = view.sorts, filters = view.filters;
+      var entry = {
         id: card.id,
         name: card.name,
         x: parseFloat(el.style.left) || 0,
@@ -4077,7 +7240,10 @@ function sendToShiny(name, value) {
         minimized: el.classList.contains('is-minimized'),
         sorts: sorts,
         filters: filters
-      });
+      };
+      // optional (no schema bump): a card sized by hand keeps its size with the Accessible canvas on
+      if (userSized) entry.user_sized = true;
+      cards.push(entry);
     });
     return {
       version: STATE_VERSION,
@@ -4091,8 +7257,10 @@ function sendToShiny(name, value) {
         code: isNoCode(this.generatedCode) ? '' : this.generatedCode,
         active_tab: this.activeDrawerTab || 'pipeline',
         steps: this.pipeline.toJSON().steps,
-        pipe: this.pipeline.pipe
-      }
+        pipe: this.pipeline.pipe,
+        style: this.pipeline.style
+      },
+      view: { labels_row: !!this.labelsRow, mode: this.view }
     };
   };
 
@@ -4120,37 +7288,73 @@ function sendToShiny(name, value) {
     }
   };
 
+  /** A saved card's place, size, collapsed state and header sort / filter, put on a card of the canvas. */
+  SideviewEngine.prototype.restoreCardGeometry = function (card, s) {
+    var self = this;
+    var el = card.element;
+    if (el.classList.contains('is-maximized')) self.toggleMaximizeCard(el, el.querySelector('[data-action="maximize-card"]'));
+    var x = finiteOr(s.x, null), y = finiteOr(s.y, null);
+    if (x !== null) { el.style.left = x + 'px'; card.x = x; }
+    if (y !== null) { el.style.top = y + 'px'; card.y = y; }
+    var w = finiteOr(s.width, 0), h = finiteOr(s.height, 0);
+    if (el.classList.contains('is-minimized')) self.toggleMinimizeCard(el, el.querySelector('[data-action="minimize-card"]'));
+    if (w > 0) el.style.width = w + 'px';
+    if (h > 0) el.style.height = h + 'px';
+    if (w > 0 && h > 0) {
+      el.classList.add('sv-sized');
+      // the saved size is the user's own (user_sized) or the default canvas's
+      if (s.user_sized === true) el.setAttribute('data-sv-user-sized', 'true');
+      else el.removeAttribute('data-sv-user-sized');
+    }
+    delete el.dataset.autoPlace;
+    if (s.minimized === true) self.toggleMinimizeCard(el, el.querySelector('[data-action="minimize-card"]'));
+    self.applyCardView(el, asArray(s.sorts)[0], asArray(s.filters)[0]);
+    this.scheduleConnectorUpdate();
+  };
+
   /**
    * Restore a saved workspace: card geometry, preview sorts/filters, joins,
    * pipeline steps and the view. Returns { restored, missing } card names.
    */
-  SideviewEngine.prototype.applyState = function (state) {
+  SideviewEngine.prototype.applyState = function (state, opts) {
     var self = this;
-    var out = { restored: [], missing: [] };
+    var out = { restored: [], missing: [], derived: [] };
     if (!state || typeof state !== 'object') return out;
     var byName = {};
     this.cards.forEach(function (card) { byName[card.name] = card; });
 
+    // the tables a saved pipeline writes with derive steps: R builds those cards after the state is applied
+    // (reconcileDerived), and each takes its saved place when it comes
+    var derivedNames = {};
+    asArray(state.pipeline && state.pipeline.steps).forEach(function (st) {
+      if (st && st.kind === 'derive' && st.table) derivedNames[String(st.table)] = true;
+    });
     asArray(state.cards).forEach(function (s) {
       if (!s || !s.name) return;
       var card = byName[s.name];
-      if (!card || !card.element) { out.missing.push(String(s.name)); return; }
-      var el = card.element;
-      if (el.classList.contains('is-maximized')) self.toggleMaximizeCard(el, el.querySelector('[data-action="maximize-card"]'));
-      var x = finiteOr(s.x, null), y = finiteOr(s.y, null);
-      if (x !== null) { el.style.left = x + 'px'; card.x = x; }
-      if (y !== null) { el.style.top = y + 'px'; card.y = y; }
-      var w = finiteOr(s.width, 0), h = finiteOr(s.height, 0);
-      if (el.classList.contains('is-minimized')) self.toggleMinimizeCard(el, el.querySelector('[data-action="minimize-card"]'));
-      if (w > 0) el.style.width = w + 'px';
-      if (h > 0) el.style.height = h + 'px';
-      if (w > 0 && h > 0) el.classList.add('sv-sized');
-      delete el.dataset.autoPlace;
-      if (s.minimized === true) self.toggleMinimizeCard(el, el.querySelector('[data-action="minimize-card"]'));
-      self.applyCardView(el, asArray(s.sorts)[0], asArray(s.filters)[0]);
+      if (!card || !card.element) {
+        if (derivedNames[String(s.name)]) {
+          self._pendingGeo[String(s.name)] = s;
+          out.derived.push(String(s.name));
+          // at start, R may still be sending the derived cards it built: wait for them before asking again
+          if (!self._constructed) self._deriveSkip[String(s.name)] = true;
+        } else {
+          out.missing.push(String(s.name));
+        }
+        return;
+      }
+      self.restoreCardGeometry(card, s);
       out.restored.push(card.name);
     });
+    if (!this._constructed && Object.keys(this._deriveSkip).length && !this._deriveSkipTimer) {
+      this._deriveSkipTimer = setTimeout(function () {
+        self._deriveSkipTimer = null;
+        self._deriveSkip = {};
+        self.reconcileDerived();
+      }, 4000);
+    }
 
+    var prevRestored = null;
     asArray(state.connections).forEach(function (c) {
       if (!c) return;
       var from = self.findPortElement(c.from_table, c.from_col);
@@ -4162,14 +7366,33 @@ function sendToShiny(name, value) {
         toCard: toCard.dataset.cardId, toTable: c.to_table, toCol: c.to_col, toElement: to,
         type: c.join_type || 'left_join'
       });
+      // consecutive keys of one table pair were one key set: they share its pattern
+      var made = self.connections[self.connections.length - 1];
+      if (prevRestored && prevRestored.fromTable === c.from_table && prevRestored.toTable === c.to_table) {
+        made.path.dataset.svPat = prevRestored.path.dataset.svPat;
+      }
+      prevRestored = made;
     });
 
     var p = state.pipeline || {};
+    if (state.pipeline) {
+      // merge checks are asked again, with each step's plan, when the loaded pipeline renders
+      // the pipeline forgets its combine_supp fields too (no render: loading the steps renders)
+      this.pipeline.suppCombine = {};
+      this.suppChecks = {};
+      this.suppReq = {};
+      this.suppPending = {};
+      this.reportFocus = null;
+    }
     if (Array.isArray(p.steps)) {
-      this.pipeline.load({ steps: p.steps, pipe: p.pipe });
+      // a state's style wins over code_style; one without a style is dplyr (load() does both)
+      this.pipeline.load({ steps: p.steps, pipe: p.pipe, style: p.style });
     } else if (!isNoCode(p.code)) {
-      // Version 0.2.0 files carry only the code.
+      // Version 0.2.0 files carry only the code, and no style: dplyr.
+      this.pipeline.setStyle('dplyr');
       this.pipeline.replaceWithCode(String(p.code).trim(), 'restore');
+    } else if (state.pipeline) {
+      this.pipeline.setStyle(p.style);
     }
     if (p.pipe) this.pipeline.setPipe(p.pipe);
     // A restored workspace starts a fresh undo history.
@@ -4183,18 +7406,81 @@ function sendToShiny(name, value) {
     var cv = state.canvas || {};
     var pz = this.panzoom;
     if (pz && typeof pz.zoom === 'function' && typeof pz.pan === 'function') {
-      var zoom = Math.min(Math.max(finiteOr(cv.zoom, 1), this.options.minScale), this.options.maxScale);
+      var zoom = Math.min(Math.max(finiteOr(cv.zoom, 1), this.minScaleNow()), this.options.maxScale);
       pz.zoom(zoom);
       pz.pan(finiteOr(cv.pan_x, 0), finiteOr(cv.pan_y, 0));
     }
+    if (state.view && typeof state.view === 'object' && typeof state.view.labels_row === 'boolean') {
+      this.toggleLabelsRow(state.view.labels_row);
+    }
+    // A saved view.mode wins over the `view` argument. At start it is applied once the first layout is
+    // done (the constructor), later (Open) at once; a missing or unknown mode changes nothing.
+    var vm = state.view && typeof state.view === 'object' ? state.view.mode : null;
+    if (vm === 'canvas' || vm === 'list') {
+      // a state pushed from R must not move the user's focus or announce; the user's own Open does
+      if (this._constructed) this.setView(vm, opts && opts.silent ? { silent: true } : undefined); else this._pendingView = vm;
+    }
     // Keep the saved view: the first layout only places cards the state lacks.
     if (out.restored.length) this._restoredView = true;
+    // A saved page has no R to build derived tables: their steps stay in the file and in the code (deriveLive needs the inputs only); the tables are not shown.
+    if (!this.hasR() && Array.isArray(p.steps) && p.steps.some(function (st) { return st && st.kind === 'derive'; })) {
+      this.showToast('Derived tables are not shown in a saved page; their steps stay in the generated code.', 'info');
+    }
     this.scheduleConnectorUpdate();
     return out;
   };
 
+  // Second header row of variable labels (the L key). A card without labels
+  // gets no row at all, not an empty one. Cells are td, so the th-based code
+  // (column index, ports, sort) never sees them.
+  SideviewEngine.prototype.syncLabelsRow = function (card) {
+    var el = card && card.element;
+    var thead = el && el.querySelector('.sideview-table thead');
+    if (!thead) return;
+    var old = thead.querySelector('.sv-label-row');
+    if (old) old.parentNode.removeChild(old);
+    var labels = card.colLabels;
+    if (!this.labelsRow || !labels || typeof labels !== 'object') return;
+    var ths = thead.querySelectorAll('th[data-col-name]');
+    var any = false;
+    var tr = document.createElement('tr');
+    tr.className = 'sv-label-row';
+    for (var i = 0; i < ths.length; i++) {
+      var lab = labels[ths[i].dataset.colName];
+      var td = document.createElement('td');
+      td.className = 'sv-label-cell';
+      if (lab !== undefined && lab !== null && String(lab) !== '') {
+        td.textContent = String(lab);
+        td.title = String(lab);
+        any = true;
+      }
+      tr.appendChild(td);
+    }
+    if (!any) return;
+    thead.appendChild(tr);
+    // The label cells stick just under the column-name row.
+    var first = ths.length ? ths[0].parentNode : null;
+    var h = first && first.offsetHeight;
+    if (h && typeof el.style.setProperty === 'function') el.style.setProperty('--sv-th-row-h', h + 'px');
+  };
+
+  SideviewEngine.prototype.toggleLabelsRow = function (show) {
+    var self = this;
+    if (show === undefined) show = !this.labelsRow;
+    this.labelsRow = !!show;
+    this.cards.forEach(function (card) {
+      self.syncLabelsRow(card);
+      if (card.element && card.element._virtualTable) card.element._virtualTable.render();
+    });
+    this.scheduleConnectorUpdate();
+    this.scheduleSnapshot();
+    return this.labelsRow;
+  };
+
   function stateSummary(out) {
     var msg = 'Restored ' + out.restored.length + ' card' + (out.restored.length === 1 ? '' : 's');
+    var nd = (out.derived || []).length;
+    if (nd) msg += '; ' + nd + ' derived table' + (nd === 1 ? '' : 's') + ' to rebuild';
     if (out.missing.length) msg += '; not on this canvas: ' + out.missing.join(', ');
     return msg;
   }
@@ -4204,6 +7490,8 @@ function sendToShiny(name, value) {
     this.clearOperations(true);
     var out = this.applyState(state);
     this.showToast(stateSummary(out), out.missing.length ? 'warning' : 'success');
+    // derived tables the state writes are asked of R now that its steps and cards are in
+    this.reconcileDerived();
     return out;
   };
 
@@ -4223,7 +7511,7 @@ function sendToShiny(name, value) {
     var json = JSON.stringify(this.getState(), null, 2);
     this.lastStateJson = json;
     if (this.isGadget()) {
-      if (!sendToShiny('state_save', { json: json, nonce: Date.now() })) {
+      if (!this.send('state_save', { json: json, nonce: Date.now() })) {
         this.showToast('The R session is not connected.', 'warning');
       }
       return;
@@ -4240,7 +7528,7 @@ function sendToShiny(name, value) {
   SideviewEngine.prototype.openWorkspace = function () {
     var self = this;
     if (this.isGadget() && this.container.getAttribute('data-sv-file-dialog') === 'r') {
-      if (!sendToShiny('state_open_request', Date.now())) this.showToast('The R session is not connected.', 'warning');
+      if (!self.send('state_open_request', Date.now())) this.showToast('The R session is not connected.', 'warning');
       return;
     }
     var input = document.createElement('input');
@@ -4265,9 +7553,161 @@ function sendToShiny(name, value) {
     input.click();
   };
 
-  SideviewEngine.prototype.renderBuilder = function (kind, keepTable) {
-    var pane = this.container.querySelector('.sideview-drawer-content > [data-pane="' + kind + '"]');
+  /** The id of a pipeline step's list item: one per step, safe for any table name. */
+  SideviewEngine.prototype.stepElId = function (s) {
+    var raw = String(s.id);
+    var safe = raw.replace(/[^A-Za-z0-9_-]/g, '_');
+    if (safe !== raw) {
+      // two different ids must not collapse into one: add a hash of the original
+      var h = 0;
+      for (var i = 0; i < raw.length; i++) h = (Math.imul(h, 31) + raw.charCodeAt(i)) | 0;
+      safe += '-' + (h >>> 0).toString(36);
+    }
+    return (typeof this.options.ns === 'string' ? this.options.ns : '') + 'sv-step-' + safe;
+  };
+
+  /** A drawer pane node, wherever it is now (the drawer, or the list view after movePanes('list')). */
+  SideviewEngine.prototype.paneNode = function (id) {
+    return this.container.querySelector('[data-pane="' + id + '"]');
+  };
+
+  /** Does a builder show other tables than the cards now on the canvas? */
+  SideviewEngine.prototype.builderStale = function (pane) {
+    if (pane.querySelector('[data-builder="stack"]')) return this.stackStale(pane);
+    if (pane.querySelector('[data-builder="compare"]')) return this.compareStale(pane);
+    var sel = pane.querySelector('select[data-field="table"]');
+    var names = this.tableSchemas().map(function (t) { return t.name; });
+    if (!names.length) return !!sel;
+    if (!sel) return true;
+    var have = Array.prototype.map.call(sel.options, function (o) { return o.value; });
+    return have.join('\u0001') !== names.join('\u0001');
+  };
+
+  /** List mode: builders follow the cards. Only a builder that shows other tables is drawn again. */
+  SideviewEngine.prototype.refreshBuilders = function () {
+    if (this.view !== 'list' || !this._movedPanes || !this._movedPanes.length) return;
+    var self = this;
+    Object.keys(BUILDER_TABS).forEach(function (kind) {
+      var pane = self.paneNode(kind);
+      if (pane && self.builderStale(pane)) self.renderBuilder(kind, undefined, true);
+    });
+  };
+
+  /** Put one moved pane node back where it came from (used when its list section goes away). */
+  SideviewEngine.prototype.unmovePane = function (node) {
+    var moved = this._movedPanes || [];
+    for (var i = moved.length - 1; i >= 0; i--) {
+      if (moved[i].node !== node) continue;
+      var r = moved.splice(i, 1)[0];
+      if (r.parent) r.parent.insertBefore(r.node, r.next && r.next.parentNode === r.parent ? r.next : null);
+      r.node.style.display = r.display;
+      return true;
+    }
+    return false;
+  };
+
+  /**
+   * Move the drawer's own pane nodes (never clones, so typed text, handlers and focus stay) into the list
+   * view's sections ('list') or back to the exact place they came from ('drawer'). The drawer shell is
+   * hidden while its panes are away. Idempotent: a node already moved is left where it is.
+   */
+  SideviewEngine.prototype.movePanes = function (target) {
+    var self = this;
+    var moved = this._movedPanes || (this._movedPanes = []);
+    var drawer = this.container.querySelector('.sideview-drawer');
+    if (target === 'drawer') {
+      // a stack: the last node moved is the first put back, so every next sibling is in place again
+      while (moved.length) {
+        var r = moved.pop();
+        if (r.parent) r.parent.insertBefore(r.node, r.next && r.next.parentNode === r.parent ? r.next : null);
+        r.node.style.display = r.display;
+      }
+      if (drawer) drawer.removeAttribute('hidden');
+      return;
+    }
+    var lv = this.listView;
+    if (target !== 'list' || !lv || lv._destroyed) return;
+    var put = function (node, host) {
+      if (!node || !host) return;
+      for (var i = 0; i < moved.length; i++) if (moved[i].node === node) return;
+      moved.push({ node: node, parent: node.parentNode, next: node.nextSibling, display: node.style.display });
+      node.style.display = '';
+      host.appendChild(node);
+    };
+    Object.keys(BUILDER_TABS).forEach(function (kind) {
+      var pane = self.paneNode(kind);
+      if (!pane) return;
+      if (!pane.querySelector('.sideview-builder') || self.builderStale(pane)) self.renderBuilder(kind);
+      put(pane, lv.builderHost(kind));
+    });
+    put(this.paneNode('pipeline'), lv.bodyFor('pipeline'));
+    // the code area and its buttons leave the drawer too
+    put(this.container.querySelector('.sideview-code-block'), lv.bodyFor('code'));
+    put(this.container.querySelector('.sideview-drawer-actions'), lv.bodyFor('code'));
+    if (lv.bodyFor('copilot')) put(this.paneNode('chat'), lv.bodyFor('copilot'));
+    if (drawer) drawer.hidden = true;
+  };
+
+  /**
+   * Open a builder (filter, arrange, mutate, recode, summarise) with an optional preset
+   * ({ table, column }). In the list view: focus its heading, fill the selects and focus the first
+   * empty field. On the canvas: open the drawer on its tab (the same preset applies).
+   */
+  SideviewEngine.prototype.openBuilder = function (kind, preset) {
+    if (!BUILDER_TABS[kind]) return false;
+    preset = preset || {};
+    var listMode = this.view === 'list';
+    var heading = null;
+    if (listMode) {
+      this.movePanes('list');
+      heading = this.listView && this.listView.builderHeading(kind);
+    } else {
+      var drawer = this.container.querySelector('.sideview-drawer');
+      if (drawer) drawer.classList.remove('collapsed');
+      this.activateDrawerTab(kind);
+    }
+    var pane = this.paneNode(kind);
+    if (!pane) return false;
+    var tableSel = pane.querySelector('select[data-field="table"]');
+    if (preset.table && tableSel && tableSel.value !== preset.table &&
+        Array.prototype.some.call(tableSel.options, function (o) { return o.value === preset.table; })) {
+      this.renderBuilder(kind, preset.table);
+    }
+    var builder = pane.querySelector('.sideview-builder');
+    if (builder && preset.column) {
+      var colSel = builder.querySelector('[data-field="col"]');
+      if (colSel && Array.prototype.some.call(colSel.options, function (o) { return o.value === preset.column; })) {
+        colSel.value = preset.column;
+      }
+    }
+    if (listMode && heading) { try { heading.focus({ preventScroll: false }); } catch (e) { heading.focus(); } }
+    var fields = builder ? Array.prototype.slice.call(builder.querySelectorAll('input[data-field], textarea[data-field]')) : [];
+    var empty = fields.filter(function (f) { return !f.value; })[0] || fields[0] || null;
+    if (empty) { try { empty.focus({ preventScroll: false }); } catch (e2) { empty.focus(); } }
+    return true;
+  };
+
+  /**
+   * Draw a builder. With preserve, what was typed or picked in the old one comes back (by field name and
+   * position; a choice that no longer exists is dropped), and so does focus.
+   */
+  SideviewEngine.prototype.renderBuilder = function (kind, keepTable, preserve) {
+    var pane = this.paneNode(kind);
     if (!pane) return;
+    if (kind === 'stack') { this.renderStackBuilder(pane); return; }
+    if (kind === 'compare') { this.renderCompareBuilder(pane); return; }
+    var saved = null, focusAt = null;
+    if (preserve) {
+      saved = [];
+      var seen = {};
+      var act = document.activeElement;
+      pane.querySelectorAll('[data-field]').forEach(function (f) {
+        var n = seen[f.dataset.field] = (seen[f.dataset.field] || 0) + 1;
+        saved.push({ f: f.dataset.field, n: n, v: f.value });
+        if (f === act) focusAt = { f: f.dataset.field, n: n };
+      });
+      saved.rows = pane.querySelectorAll('.sideview-builder-row').length;
+    }
     var schemas = this.tableSchemas();
     if (!schemas.length) {
       pane.innerHTML = '<p class="sideview-drawer-desc">Add a table to the canvas to build steps.</p>';
@@ -4315,7 +7755,608 @@ function sendToShiny(name, value) {
     pane.innerHTML = '<div class="sideview-builder" data-builder="' + kind + '">' + head + body +
       '<div class="sideview-builder-actions"><button type="button" class="sideview-btn sideview-btn-primary" data-builder-action="submit">' +
       submit + '</button></div></div>';
+    if (saved) {
+      var b = pane.querySelector('.sideview-builder');
+      var rowsEl = b && b.querySelector('.sideview-builder-rows');
+      while (rowsEl && b.querySelectorAll('.sideview-builder-row').length < saved.rows) {
+        rowsEl.insertAdjacentHTML('beforeend', this.builderRow(kind, cols));
+      }
+      var cnt = {};
+      var byKey = {};
+      b.querySelectorAll('[data-field]').forEach(function (f) {
+        var n = cnt[f.dataset.field] = (cnt[f.dataset.field] || 0) + 1;
+        byKey[f.dataset.field + '#' + n] = f;
+      });
+      saved.forEach(function (sv) {
+        var f = byKey[sv.f + '#' + sv.n];
+        if (!f || sv.f === 'table') return;
+        if (f.tagName === 'SELECT' && !f.multiple) {
+          if (Array.prototype.some.call(f.options, function (o) { return o.value === sv.v; })) f.value = sv.v;
+        } else if (f.tagName !== 'SELECT') {
+          f.value = sv.v;
+        }
+      });
+      var back = focusAt && byKey[focusAt.f + '#' + focusAt.n];
+      if (back) { try { back.focus({ preventScroll: true }); } catch (e) { back.focus(); } }
+    }
   };
+
+  // ---- Stack tab (D2): pick 2 to 8 cards, check their columns in R, open the stacked card ----
+  // State lives on the engine (this._stack), so a re-render, a tab switch or movePanes() keeps it.
+  var STACK_MAX = 8;
+
+  SideviewEngine.prototype.stackState = function () {
+    return this._stack || (this._stack = { picked: [], fixes: [], reply: null, latest: null, error: null, pending: false });
+  };
+
+  /** A change of the picked cards drops the fixes and what an earlier reply said. */
+  SideviewEngine.prototype.stackReset = function () {
+    var st = this.stackState();
+    st.fixes = [];
+    st.reply = null;
+    st.error = null;
+    st.latest = null;
+    st.pending = false;
+  };
+
+  SideviewEngine.prototype.stackCardNames = function () {
+    return this.tableSchemas().map(function (t) { return t.name; });
+  };
+
+  /** A card came or went: a picked card that left drops out and the reply with it; the picker follows the cards. */
+  SideviewEngine.prototype.stackCardsChanged = function () {
+    if (!this._stack) return;
+    var st = this._stack;
+    var names = this.stackCardNames();
+    var kept = st.picked.filter(function (n) { return names.indexOf(n) >= 0; });
+    if (kept.length !== st.picked.length) {
+      st.picked = kept;
+      this.stackReset();
+    }
+    var pane = this.paneNode('stack');
+    if (pane && pane.querySelector('.sideview-stack') && this.stackStale(pane)) {
+      var key = this.stackFocusKey(pane);
+      this.renderStackBuilder(pane);
+      this.stackRestoreFocus(pane, key);
+    }
+  };
+
+  /** The data-stack-key of the focused control inside the Stack pane, else null (focus is elsewhere). */
+  SideviewEngine.prototype.stackFocusKey = function (pane) {
+    var a = document.activeElement;
+    if (!pane || !a || !pane.contains(a) || !a.getAttribute) return null;
+    return a.getAttribute('data-stack-key') || (a.hasAttribute('data-stack-pick') ? 'pick:' + a.getAttribute('data-stack-pick') : null);
+  };
+
+  /** Put focus back after a re-render; falls back to the Check button when the control is gone. */
+  SideviewEngine.prototype.stackRestoreFocus = function (pane, key) {
+    if (!key) return;
+    var els = pane.querySelectorAll('[data-stack-key],[data-stack-pick]');
+    var back = Array.prototype.filter.call(els, function (el) {
+      var k = el.getAttribute('data-stack-key') || 'pick:' + el.getAttribute('data-stack-pick');
+      return k === key;
+    })[0] || pane.querySelector('[data-stack-action="check"]');
+    if (back && !back.disabled) { try { back.focus({ preventScroll: true }); } catch (e) { back.focus(); } }
+  };
+
+  SideviewEngine.prototype.stackStale = function (pane) {
+    var b = pane.querySelector('.sideview-stack');
+    var have = b ? b.getAttribute('data-cards') : null;
+    return have === null || have !== JSON.stringify(this.stackCardNames());
+  };
+
+  function stackFixKey(column, action) { return JSON.stringify([action, column]); }
+
+  SideviewEngine.prototype.stackSetFix = function (column, action, to, isDefault) {
+    var st = this.stackState();
+    var key = stackFixKey(column, action);
+    st.fixes = st.fixes.filter(function (f) { return stackFixKey(f.column, f.action) !== key; });
+    if (!isDefault) st.fixes.push({ column: column, action: action, to: to });
+  };
+
+  SideviewEngine.prototype.requestStackCheck = function (tables, fixes) {
+    var st = this.stackState();
+    tables = asArray(tables).map(String);
+    fixes = asArray(fixes);
+    // a short sequence id (R caps ids at 200 characters): only the reply to the latest request is drawn
+    this._stackSeq = (this._stackSeq || 0) + 1;
+    var id = 'sk' + this._stackSeq + '_' + Date.now().toString(36);
+    st.latest = id;
+    st.pending = true;
+    st.error = null;
+    if (!this.send('stack_check_request', { id: id, tables: tables, fixes: fixes })) {
+      st.pending = false;
+      st.latest = null;
+      this.showToast('The R session is not connected.', 'warning');
+      this.renderStackResult();
+      return null;
+    }
+    this.renderStackResult();
+    return id;
+  };
+
+  /** A sideview_stack_check reply; one that is not for the latest request is ignored. */
+  SideviewEngine.prototype.onStackCheck = function (data) {
+    var st = this._stack;
+    if (!st || !data || data.id === undefined || data.id === null || String(data.id) !== st.latest) return;
+    st.pending = false;
+    if (data.error) {
+      st.reply = null;
+      st.error = String(data.error);
+      this.renderStackResult();
+      this.announce(st.error, { assertive: true });
+      return;
+    }
+    st.error = null;
+    st.reply = data;
+    this.renderStackResult();
+    var lines = asArray(data.text);
+    if (lines.length) this.announce(String(lines[0]), { coalesce: 'stack-check' });
+  };
+
+  SideviewEngine.prototype.stackOpen = function () {
+    var st = this.stackState();
+    if (!st.reply || st.pending || st.picked.length < 2) return false;
+    return this.requestDerive({
+      op: 'stack', inputs: st.picked.slice(), args: { fixes: sortedFixes(st.fixes) },
+      n: st.reply.n_rows, label: String(st.reply.open_label || 'Open stacked card')
+    });
+  };
+
+  SideviewEngine.prototype.stackId = function (part) {
+    return (typeof this.options.ns === 'string' ? this.options.ns : '') + 'sv-stack-' + part;
+  };
+
+  SideviewEngine.prototype.stackPickHtml = function (names) {
+    var st = this.stackState();
+    var full = st.picked.length >= STACK_MAX;
+    var cards = names.map(function (n) {
+      var on = st.picked.indexOf(n) >= 0;
+      return '<li class="sideview-stack-card"><label><input type="checkbox" data-stack-pick="' + escapeHtml(n) + '"' +
+        (on ? ' checked' : '') + (!on && full ? ' disabled' : '') + ' /> <span>' + escapeHtml(n) + '</span></label></li>';
+    }).join('');
+    var order = st.picked.map(function (n) { return '<li>' + escapeHtml(n) + '</li>'; }).join('');
+    var hintId = this.stackId('hint');
+    return '<fieldset class="sideview-stack-picker"><legend>Tables to stack</legend>' +
+      '<ul class="sideview-stack-cards">' + cards + '</ul></fieldset>' +
+      '<div class="sideview-stack-order-box"><span class="sideview-builder-hint" id="' + hintId + '">' +
+      (st.picked.length ? 'Stack order, first on top:' : 'Tick 2 to ' + STACK_MAX + ' tables. The order you tick them is the stack order.') +
+      '</span>' + (order ? '<ol class="sideview-stack-order" aria-labelledby="' + hintId + '">' + order + '</ol>' : '') + '</div>';
+  };
+
+  SideviewEngine.prototype.renderStackBuilder = function (pane) {
+    var st = this.stackState();
+    var names = this.stackCardNames();
+    var kept = st.picked.filter(function (n) { return names.indexOf(n) >= 0; });
+    if (kept.length !== st.picked.length) { st.picked = kept; this.stackReset(); }
+    if (names.length < 2) {
+      pane.innerHTML = '<p class="sideview-drawer-desc">Add at least two tables to the canvas to stack them.</p>';
+      return;
+    }
+    pane.innerHTML = '<div class="sideview-builder sideview-stack" data-builder="stack" data-cards="' +
+      escapeHtml(JSON.stringify(names)) + '">' + this.stackPickHtml(names) +
+      '<div class="sideview-builder-actions sideview-stack-actions"><button type="button" class="sideview-btn sideview-btn-primary" ' +
+      'data-stack-action="check"' + (st.picked.length < 2 ? ' disabled' : '') + '>Check columns</button></div>' +
+      '<div class="sideview-stack-result" data-stack-result></div></div>';
+    this.wireStackPane(pane);
+    this.renderStackResult();
+  };
+
+  SideviewEngine.prototype.wireStackPane = function (pane) {
+    if (pane._svStackWired) return;
+    pane._svStackWired = true;
+    var self = this;
+    pane.addEventListener('change', function (e) {
+      var t = e.target;
+      if (!t || !t.getAttribute) return;
+      var st = self.stackState();
+      if (t.hasAttribute('data-stack-pick')) {
+        var n = t.getAttribute('data-stack-pick');
+        st.picked = st.picked.filter(function (x) { return x !== n; });
+        if (t.checked && st.picked.length < STACK_MAX) st.picked.push(n);
+        self.stackReset();
+        self.renderStackBuilder(pane);
+        var again = Array.prototype.filter.call(pane.querySelectorAll('[data-stack-pick]'), function (c) {
+          return c.getAttribute('data-stack-pick') === n;
+        })[0];
+        if (again) again.focus();
+        return;
+      }
+      if (t.hasAttribute('data-stack-cast')) {
+        self.stackSetFix(t.getAttribute('data-stack-cast'), 'cast', t.value, t.value === t.getAttribute('data-default'));
+        self.stackRecheck();
+      } else if (t.hasAttribute('data-stack-rename')) {
+        var from = t.getAttribute('data-stack-rename');
+        self.stackSetFix(from, 'rename', t.getAttribute('data-to'), !t.checked);
+        // once X is renamed it is no longer a column of its own: a cast picked for X would be stale
+        if (t.checked) st.fixes = st.fixes.filter(function (f) { return !(f.action === 'cast' && f.column === from); });
+        self.stackRecheck();
+      }
+    });
+    pane.addEventListener('click', function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest('[data-stack-action]') : null;
+      if (!btn || btn.disabled) return;
+      var st = self.stackState();
+      var act = btn.getAttribute('data-stack-action');
+      if (act === 'check') self.requestStackCheck(st.picked, st.fixes);
+      else if (act === 'open') self.stackOpen();
+      else if (act === 'clear') { st.fixes = []; self.stackRecheck(); }
+    });
+  };
+
+  /** A fix changed: ask again, so the counts always match what Open builds. */
+  SideviewEngine.prototype.stackRecheck = function () {
+    var st = this.stackState();
+    var a = document.activeElement;
+    var k = a && a.getAttribute ? a.getAttribute('data-stack-key') : null;
+    this._stackFocus = k || null;
+    this.requestStackCheck(st.picked, st.fixes);
+  };
+
+  SideviewEngine.prototype.stackResultHtml = function () {
+    var st = this.stackState();
+    var out = '';
+    if (st.pending) out += '<p class="sideview-builder-hint" role="status">Checking the columns in R.</p>';
+    if (st.error) {
+      out += '<p class="sideview-stack-error" role="alert">' + escapeHtml(st.error) + '</p>';
+      if (st.fixes.length) {
+        out += '<button type="button" class="sideview-btn" data-stack-action="clear" data-stack-key="clear">Clear my changes</button>';
+      }
+    }
+    var r = st.reply;
+    if (!r) return out;
+    var tables = st.picked;
+    var head = '<tr><th scope="col">Column</th>' + tables.map(function (t) { return '<th scope="col">' + escapeHtml(t) + '</th>'; }).join('') +
+      '<th scope="col">Status</th></tr>';
+    var rows = asArray(r.columns).map(function (c) {
+      var name = String(c.name);
+      var cells = asArray(c.table);
+      var cellHtml = tables.map(function (t, i) {
+        return '<td>' + escapeHtml(cells[i] === undefined || cells[i] === null ? '-' : cells[i]) + '</td>';
+      }).join('');
+      var status = asArray(c.status).map(function (s) { return '<li>' + escapeHtml(s) + '</li>'; }).join('');
+      var extra = '';
+      var targets = asArray(c.targets);
+      if (targets.length > 1) {
+        extra += '<label class="sideview-stack-fixfield">Type of ' + escapeHtml(name) + ' <select data-stack-cast="' + escapeHtml(name) +
+          '" data-default="' + escapeHtml(targets[0]) + '" data-stack-key="' + escapeHtml(stackFixKey(name, 'cast')) + '">' +
+          targets.map(function (t) {
+            return '<option value="' + escapeHtml(t) + '"' + (t === c.target ? ' selected' : '') + '>' + escapeHtml(t) + '</option>';
+          }).join('') + '</select></label>';
+      }
+      if (typeof c.near_miss_of === 'string' && c.near_miss_of) {
+        extra += '<label class="sideview-stack-fixfield sideview-stack-check"><input type="checkbox" data-stack-rename="' + escapeHtml(name) +
+          '" data-to="' + escapeHtml(c.near_miss_of) + '" data-stack-key="' + escapeHtml(stackFixKey(name, 'rename')) + '" /> Rename ' +
+          escapeHtml(name) + ' to ' + escapeHtml(c.near_miss_of) + '</label>';
+      }
+      var seen = {};
+      asArray(c.rename_from).forEach(function (from) {
+        if (typeof from !== 'string' || !from || seen[from]) return;
+        seen[from] = 1;
+        extra += '<label class="sideview-stack-fixfield sideview-stack-check"><input type="checkbox" checked data-stack-rename="' + escapeHtml(from) +
+          '" data-to="' + escapeHtml(name) + '" data-stack-key="' + escapeHtml(stackFixKey(from, 'rename')) + '" /> Rename ' +
+          escapeHtml(from) + ' to ' + escapeHtml(name) + '</label>';
+      });
+      return '<tr><th scope="row">' + escapeHtml(name) + '</th>' + cellHtml + '<td>' +
+        (status ? '<ul class="sideview-stack-status">' + status + '</ul>' : '') + extra + '</td></tr>';
+    }).join('');
+    out += '<div class="sideview-stack-scroll" role="region" aria-label="Stack column comparison" tabindex="0">' +
+      '<table class="sideview-stack-table"><caption>Columns of the stack, in order</caption><thead>' + head + '</thead><tbody>' + rows + '</tbody></table></div>';
+    var lines = asArray(r.text).map(function (t) { return '<li>' + escapeHtml(t) + '</li>'; }).join('');
+    if (lines) out += '<ul class="sideview-stack-text">' + lines + '</ul>';
+    if (r.code_preview) {
+      out += '<div class="sideview-stack-code" role="region" aria-label="R code preview" tabindex="0"><pre>' +
+        escapeHtml(asArray(r.code_preview).join('\n')) + '</pre></div>';
+    }
+    out += '<div class="sideview-builder-actions"><button type="button" class="sideview-btn sideview-btn-primary" data-stack-action="open" data-stack-key="open"' +
+      (st.pending ? ' disabled' : '') + '>' + escapeHtml(r.open_label || 'Open stacked card') + '</button></div>';
+    return out;
+  };
+
+  SideviewEngine.prototype.renderStackResult = function () {
+    var pane = this.paneNode('stack');
+    var box = pane && pane.querySelector('[data-stack-result]');
+    if (!box) return;
+    var st = this.stackState();
+    var want = this._stackFocus || (box.contains(document.activeElement) ? this.stackFocusKey(pane) : null);
+    // keep the wanted key until the reply has been drawn: the pending render has no controls
+    if (!st.pending) this._stackFocus = null;
+    box.innerHTML = this.stackResultHtml();
+    var check = pane.querySelector('[data-stack-action="check"]');
+    if (check) check.disabled = st.picked.length < 2;
+    if (want) {
+      var back = Array.prototype.filter.call(box.querySelectorAll('[data-stack-key]'), function (el) {
+        return el.getAttribute('data-stack-key') === want;
+      })[0];
+      if (!back && !st.pending) back = pane.querySelector('[data-stack-action="check"]');
+      if (back && !back.disabled) { try { back.focus({ preventScroll: true }); } catch (e) { back.focus(); } }
+    }
+  };
+
+  // ---- Compare tab (D3): pick an old and a new version, check them by key in R, open the rows ----
+  // State lives on the engine (this._compare), so a re-render, a tab switch or movePanes() keeps it.
+
+  SideviewEngine.prototype.compareState = function () {
+    return this._compare || (this._compare = { old: null, new: null, by: [], reply: null, latest: null, error: null, pending: false });
+  };
+
+  /** What an earlier reply said no longer holds: a new pick, or a card that left. */
+  SideviewEngine.prototype.compareReset = function () {
+    var st = this.compareState();
+    st.reply = null;
+    st.error = null;
+    st.latest = null;
+    st.pending = false;
+  };
+
+  SideviewEngine.prototype.compareCardNames = function () {
+    return this.tableSchemas().map(function (t) { return t.name; });
+  };
+
+  /** The columns the two picked versions share, in the new version's order (the key can be any of them). */
+  SideviewEngine.prototype.compareShared = function () {
+    var st = this.compareState();
+    if (!st.old || !st.new || st.old === st.new) return [];
+    var cols = {};
+    this.tableSchemas().forEach(function (t) { cols[t.name] = t.columns.map(function (c) { return c.name; }); });
+    var o = cols[st.old] || [], n = cols[st.new] || [];
+    return n.filter(function (c) { return o.indexOf(c) >= 0; });
+  };
+
+  SideviewEngine.prototype.compareReady = function () {
+    var st = this.compareState();
+    return !!st.old && !!st.new && st.old !== st.new;
+  };
+
+  /** A card came or went: a picked card that left is dropped and the reply with it; the picker follows the cards. */
+  SideviewEngine.prototype.compareCardsChanged = function () {
+    if (!this._compare) return;
+    var st = this._compare;
+    var names = this.compareCardNames();
+    var lost = false;
+    ['old', 'new'].forEach(function (side) {
+      if (st[side] && names.indexOf(st[side]) < 0) { st[side] = null; lost = true; }
+    });
+    if (lost) { st.by = []; this.compareReset(); }
+    var pane = this.paneNode('compare');
+    if (pane && pane.querySelector('.sideview-compare') && this.compareStale(pane)) {
+      var key = this.compareFocusKey(pane);
+      this.renderCompareBuilder(pane);
+      this.compareRestoreFocus(pane, key);
+    }
+  };
+
+  SideviewEngine.prototype.compareStale = function (pane) {
+    var b = pane.querySelector('.sideview-compare');
+    var have = b ? b.getAttribute('data-cards') : null;
+    return have === null || have !== JSON.stringify(this.compareCardNames());
+  };
+
+  /** The data-compare-key of the focused control inside the Compare pane, else null (focus is elsewhere). */
+  SideviewEngine.prototype.compareFocusKey = function (pane) {
+    var a = document.activeElement;
+    if (!pane || !a || !pane.contains(a) || !a.getAttribute) return null;
+    return a.getAttribute('data-compare-key');
+  };
+
+  /** Put focus back after a re-render; falls back to the Check button when the control is gone or disabled. */
+  SideviewEngine.prototype.compareRestoreFocus = function (pane, key) {
+    if (!key) return;
+    var back = Array.prototype.filter.call(pane.querySelectorAll('[data-compare-key]'), function (el) {
+      return el.getAttribute('data-compare-key') === key && !el.disabled;
+    })[0] || pane.querySelector('[data-compare-action="check"]');
+    if (back && !back.disabled) { try { back.focus({ preventScroll: true }); } catch (e) { back.focus(); } }
+  };
+
+  /** Ask R about two versions and a key (an empty key: R suggests one). Only the reply to the latest id is drawn. */
+  SideviewEngine.prototype.requestCompareCheck = function (oldName, newName, by) {
+    var st = this.compareState();
+    by = asArray(by).map(String);
+    // a short sequence id (R caps ids at 200 characters)
+    this._compareSeq = (this._compareSeq || 0) + 1;
+    var id = 'cp' + this._compareSeq + '_' + Date.now().toString(36);
+    st.latest = id;
+    st.pending = true;
+    st.error = null;
+    var msg = { id: id, old: String(oldName), new: String(newName) };
+    if (by.length) msg.by = by;
+    if (!this.send('compare_request', msg)) {
+      st.pending = false;
+      st.latest = null;
+      this.showToast('The R session is not connected.', 'warning');
+      this.renderCompareResult();
+      return null;
+    }
+    this.renderCompareResult();
+    return id;
+  };
+
+  /** A sideview_compare reply; one that is not for the latest request is ignored. */
+  SideviewEngine.prototype.onCompare = function (data) {
+    var st = this._compare;
+    if (!st || !data || data.id === undefined || data.id === null || String(data.id) !== st.latest) return;
+    st.pending = false;
+    // R's key (suggested or echoed); a refusal that sends `by: []` empties it, other refusals keep the user's
+    if (data.by !== undefined && data.by !== null) st.by = asArray(data.by).map(String);
+    if (data.error) {
+      st.reply = null;
+      st.error = String(data.error);
+      this.syncCompareKeys();
+      this.renderCompareResult();
+      this.announce(st.error, { assertive: true });
+      return;
+    }
+    st.error = null;
+    st.reply = data;
+    this.syncCompareKeys();
+    this.renderCompareResult();
+    var lines = asArray(data.text).slice(0, 2).map(function (t) { return String(t).replace(/\s+/g, ' '); });
+    if (lines.length) this.announce(lines.join('. '), { coalesce: 'compare-check' });
+  };
+
+  /** Open one of the three cards: D1's derive. R checks the key again at open. */
+  SideviewEngine.prototype.compareOpen = function (which) {
+    var st = this.compareState();
+    var r = st.reply;
+    if (!r || st.pending || !this.compareReady() || !/^(added|removed|changed)$/.test(which)) return false;
+    var n = which === 'changed' ? r.changed_values : r[which];
+    var open = r.open || {};
+    return this.requestDerive({
+      op: 'compare_' + which, inputs: [st.old, st.new], args: { by: asArray(r.by).map(String) },
+      n: n, label: String(open[which] || ('Open ' + which))
+    });
+  };
+
+  SideviewEngine.prototype.compareId = function (part) {
+    return (typeof this.options.ns === 'string' ? this.options.ns : '') + 'sv-compare-' + part;
+  };
+
+  SideviewEngine.prototype.compareSelectHtml = function (side, label, names) {
+    var st = this.compareState();
+    var opts = '<option value=""' + (st[side] ? '' : ' selected') + '>Choose a table</option>' + names.map(function (n) {
+      return '<option value="' + escapeHtml(n) + '"' + (st[side] === n ? ' selected' : '') + '>' + escapeHtml(n) + '</option>';
+    }).join('');
+    return '<label class="sideview-builder-field">' + label + ' <select data-compare-select="' + side + '" data-compare-key="select:' + side + '">' +
+      opts + '</select></label>';
+  };
+
+  SideviewEngine.prototype.compareKeysHtml = function () {
+    var st = this.compareState();
+    if (!this.compareReady()) {
+      return '<p class="sideview-builder-hint">Pick two different tables to choose the key columns.</p>';
+    }
+    var shared = this.compareShared();
+    if (!shared.length) return '<p class="sideview-builder-hint">The two tables share no column, so there is no key.</p>';
+    return '<ul class="sideview-compare-cols">' + shared.map(function (c) {
+      return '<li class="sideview-compare-col"><label><input type="checkbox" data-compare-by="' + escapeHtml(c) + '" data-compare-key="by:' +
+        escapeHtml(c) + '"' + (st.by.indexOf(c) >= 0 ? ' checked' : '') + ' /> <span>' + escapeHtml(c) + '</span></label></li>';
+    }).join('') + '</ul>';
+  };
+
+  /** Tick the key boxes from the state (R's suggestion arrives with a reply) without redrawing them. */
+  SideviewEngine.prototype.syncCompareKeys = function () {
+    var pane = this.paneNode('compare');
+    if (!pane) return;
+    var st = this.compareState();
+    Array.prototype.forEach.call(pane.querySelectorAll('[data-compare-by]'), function (c) {
+      c.checked = st.by.indexOf(c.getAttribute('data-compare-by')) >= 0;
+    });
+  };
+
+  SideviewEngine.prototype.renderCompareBuilder = function (pane) {
+    var st = this.compareState();
+    var names = this.compareCardNames();
+    ['old', 'new'].forEach(function (side) { if (st[side] && names.indexOf(st[side]) < 0) st[side] = null; });
+    if (names.length < 2) {
+      pane.innerHTML = '<p class="sideview-drawer-desc">Add at least two tables to the canvas to compare them.</p>';
+      return;
+    }
+    pane.innerHTML = '<div class="sideview-builder sideview-compare" data-builder="compare" data-cards="' +
+      escapeHtml(JSON.stringify(names)) + '">' +
+      '<div class="sideview-compare-pick">' + this.compareSelectHtml('old', 'Old version', names) +
+      this.compareSelectHtml('new', 'New version', names) + '</div>' +
+      '<fieldset class="sideview-compare-keys"><legend>Key columns</legend>' + this.compareKeysHtml() + '</fieldset>' +
+      '<div class="sideview-builder-actions sideview-compare-actions"><button type="button" class="sideview-btn sideview-btn-primary" ' +
+      'data-compare-action="check" data-compare-key="check"' + (this.compareReady() ? '' : ' disabled') + '>Check</button></div>' +
+      '<div class="sideview-compare-result" data-compare-result></div></div>';
+    this.wireComparePane(pane);
+    this.renderCompareResult();
+  };
+
+  SideviewEngine.prototype.wireComparePane = function (pane) {
+    if (pane._svCompareWired) return;
+    pane._svCompareWired = true;
+    var self = this;
+    pane.addEventListener('change', function (e) {
+      var t = e.target;
+      if (!t || !t.getAttribute) return;
+      var st = self.compareState();
+      if (t.hasAttribute('data-compare-select')) {
+        // another pick: R suggests a key again at the next check
+        st[t.getAttribute('data-compare-select') === 'old' ? 'old' : 'new'] = t.value || null;
+        st.by = [];
+        self.compareReset();
+        var key = self.compareFocusKey(pane);
+        self.renderCompareBuilder(pane);
+        self.compareRestoreFocus(pane, key);
+        return;
+      }
+      if (t.hasAttribute('data-compare-by')) {
+        st.by = Array.prototype.filter.call(pane.querySelectorAll('[data-compare-by]'), function (c) { return c.checked; })
+          .map(function (c) { return c.getAttribute('data-compare-by'); });
+        if (!st.by.length) {
+          // nothing ticked: no request (R would suggest a key and tick it again)
+          self.compareReset();
+          st.error = 'Pick the key columns.';
+          self.renderCompareResult();
+          return;
+        }
+        self._compareFocus = t.getAttribute('data-compare-key');
+        self.requestCompareCheck(st.old, st.new, st.by);
+      }
+    });
+    pane.addEventListener('click', function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest('[data-compare-action],[data-compare-open]') : null;
+      if (!btn || btn.disabled) return;
+      var st = self.compareState();
+      if (btn.getAttribute('data-compare-action') === 'check') {
+        if (!self.compareReady()) return;
+        self._compareFocus = btn.getAttribute('data-compare-key');
+        self.requestCompareCheck(st.old, st.new, st.by);
+      } else if (btn.hasAttribute('data-compare-open')) {
+        self.compareOpen(btn.getAttribute('data-compare-open'));
+      }
+    });
+  };
+
+  SideviewEngine.prototype.compareResultHtml = function () {
+    var st = this.compareState();
+    var out = '';
+    if (st.pending) out += '<p class="sideview-builder-hint" role="status">Comparing the two versions in R.</p>';
+    if (st.error) out += '<p class="sideview-compare-error" role="alert">' + escapeHtml(st.error) + '</p>';
+    var r = st.reply;
+    if (!r) return out;
+    var lines = asArray(r.text).map(function (t) { return '<li>' + escapeHtml(t) + '</li>'; }).join('');
+    if (lines) out += '<ul class="sideview-compare-text">' + lines + '</ul>';
+    var per = r.per_column && typeof r.per_column === 'object' ? r.per_column : {};
+    var cols = Object.keys(per);
+    if (cols.length) {
+      out += '<div class="sideview-compare-scroll" role="region" aria-label="Changed values by column" tabindex="0">' +
+        '<table class="sideview-compare-table"><caption>Changed values by column</caption><thead><tr><th scope="col">Column</th>' +
+        '<th scope="col">Changed rows</th></tr></thead><tbody>' + cols.map(function (c) {
+          return '<tr><th scope="row">' + escapeHtml(c) + '</th><td>' + escapeHtml(per[c]) + '</td></tr>';
+        }).join('') + '</tbody></table></div>';
+    }
+    var open = r.open || {};
+    var counts = { added: r.added, removed: r.removed, changed: r.changed_values };
+    out += '<div class="sideview-compare-offers" role="group" aria-label="Open the rows behind these counts as a card">' +
+      ['added', 'removed', 'changed'].map(function (w) {
+        var zero = !(Number(counts[w]) > 0);
+        return '<button type="button" class="sideview-btn sideview-btn-primary" data-compare-open="' + w + '" data-compare-key="open:' + w + '"' +
+          (zero || st.pending ? ' disabled' : '') + '>' + escapeHtml(open[w] || ('Open ' + w)) + '</button>';
+      }).join('') + '</div>';
+    var code = r.code_preview || {};
+    var heads = { added: 'Added rows', removed: 'Removed rows', changed: 'Changed values' };
+    var blocks = ['added', 'removed', 'changed'].filter(function (w) { return code[w]; }).map(function (w) {
+      return '<div class="sideview-compare-code" role="region" aria-label="R code for ' + heads[w].toLowerCase() + '" tabindex="0">' +
+        '<pre>' + escapeHtml(asArray(code[w]).join('\n')) + '</pre></div>';
+    }).join('');
+    if (blocks) out += '<details class="sideview-compare-details"><summary>R code preview</summary>' + blocks + '</details>';
+    return out;
+  };
+
+  SideviewEngine.prototype.renderCompareResult = function () {
+    var pane = this.paneNode('compare');
+    var box = pane && pane.querySelector('[data-compare-result]');
+    if (!box) return;
+    var st = this.compareState();
+    var want = this._compareFocus || (box.contains(document.activeElement) ? this.compareFocusKey(pane) : null);
+    // keep the wanted key until the reply has been drawn: the pending render has no controls
+    if (!st.pending) this._compareFocus = null;
+    box.innerHTML = this.compareResultHtml();
+    if (want && !st.pending) this.compareRestoreFocus(pane, want);
+  };
+
 
   function fieldValue(root, name) {
     var el = root.querySelector('[data-field="' + name + '"]');
@@ -4335,6 +8376,7 @@ function sendToShiny(name, value) {
   }
 
   SideviewEngine.prototype.submitBuilder = function (builder) {
+    var self = this;
     var P = global.SideviewPipeline;
     var kind = builder.dataset.builder;
     var table = fieldValue(builder, 'table');
@@ -4347,17 +8389,26 @@ function sendToShiny(name, value) {
     var step = null;
     var problem = '';
     if (kind === 'filter') {
-      var conds = rows.map(function (r) {
+      var parts = rows.map(function (r) {
         var col = fieldValue(r, 'col');
         var op = fieldValue(r, 'op');
         var val = fieldValue(r, 'val');
         if (!col || (val === '' && op !== 'is_na' && op !== 'not_na')) return null;
         var t = typeOf(col);
         var numeric = t ? !!P.NUMERIC_TYPES[t] : P.literal(val, true) !== P.str(val);
-        return P.condition(col, op, val, numeric);
+        return { col: col, op: op, val: val, numeric: numeric };
       }).filter(Boolean);
+      var lazyTable = !!self.tableLazyKind(table);
+      var conds = parts.map(function (c) { return P.condition(c.col, c.op, c.val, c.numeric, lazyTable); });
       if (!conds.length) problem = 'Enter a value for at least one condition.';
-      else step = { kind: 'filter', table: table, conds: conds, combine: fieldValue(builder, 'combine') };
+      else {
+        step = {
+          kind: 'filter', table: table, conds: conds, combine: fieldValue(builder, 'combine'),
+          // "contains" is rewritten for the chain's engine when the code is composed
+          specs: parts.map(function (c) { return c.op === 'contains' ? c : null; }),
+          condCols: parts.map(function (c) { return c.col; })
+        };
+      }
     } else if (kind === 'arrange') {
       var cols = rows.map(function (r) {
         return { col: fieldValue(r, 'col'), desc: fieldValue(r, 'dir') === 'desc' };
@@ -4406,6 +8457,12 @@ function sendToShiny(name, value) {
     // Ctrl/Cmd+Enter inside a builder tab adds its step.
     this.container.addEventListener('keydown', function (e) {
       if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return;
+      // ... and inside an open date-rule row it applies the rule
+      if (e.target && e.target.closest && e.target.closest('.sideview-rule-row')) {
+        e.preventDefault();
+        self.applyRule();
+        return;
+      }
       var builder = e.target && e.target.closest ? e.target.closest('.sideview-builder') : null;
       var submit = builder ? builder.querySelector('[data-builder-action="submit"]') : null;
       if (!submit) return;
@@ -4413,6 +8470,23 @@ function sendToShiny(name, value) {
       submit.click();
     });
     this.container.addEventListener('click', function (e) {
+      if (e.target.closest('.sideview-rule-apply')) { self.applyRule(); return; }
+      if (e.target.closest('.sideview-rule-cancel')) { self.closeRuleRow(); return; }
+      var deriveBtn = e.target.closest('[data-action="derive-open"]');
+      if (deriveBtn) {
+        var offer = self._deriveOffers[deriveBtn.getAttribute('data-offer-id')];
+        if (offer) self.requestDerive(offer);
+        return;
+      }
+      var suppRefresh = e.target.closest('[data-supp-refresh]');
+      if (suppRefresh) { self.refreshSuppStep(suppRefresh.dataset.suppRefresh); return; }
+      var colsBtn = e.target.closest('[data-cols-action]');
+      if (colsBtn) {
+        var colsRoot = colsBtn.closest('.sideview-cols-row');
+        var colsId = colsRoot && colsRoot.dataset ? colsRoot.dataset.stepId : null;
+        if (colsId) self.setColsAll(colsId, colsBtn.dataset.colsAction === 'all');
+        return;
+      }
       var stepBtn = e.target.closest('[data-step-action]');
       if (stepBtn) {
         var li = stepBtn.closest('[data-step-id]');
@@ -4422,6 +8496,10 @@ function sendToShiny(name, value) {
         else if (id && act === 'down') self.pipeline.move(id, 1);
         else if (id && act === 'delete') self.pipeline.remove(id);
         else if (id && act === 'diag') self.showJoinCheck(id);
+        else if (id && act === 'supp-diag') self.showSuppCheck(id);
+        else if (id && act === 'supp-refresh') self.refreshSuppStep(id);
+        else if (id && act === 'rule') self.toggleRuleRow(id);
+        else if (id && act === 'cols') self.toggleColsRow(id);
         return;
       }
       var bBtn = e.target.closest('[data-builder-action]');
@@ -4456,12 +8534,23 @@ function sendToShiny(name, value) {
       var t = e.target;
       if (!t || !t.classList) return;
       var li = t.closest ? t.closest('[data-step-id]') : null;
-      if (t.classList.contains('sideview-step-toggle') && li) {
+      if (self.onRuleControl(t)) return;
+      if (t.classList.contains('sideview-cols-box')) {
+        var boxRoot = t.closest ? t.closest('.sideview-cols-row') : null;
+        var boxId = boxRoot && boxRoot.dataset ? boxRoot.dataset.stepId : null;
+        if (boxId) self.setColsBox(boxId, t.dataset.col, !!t.checked);
+        return;
+      }
+      if (t.classList.contains('sideview-step-strict') && li) {
+        self.pipeline.setJoinStrict(li.dataset.stepId, !!t.checked);
+      } else if (t.classList.contains('sideview-step-toggle') && li) {
         self.pipeline.update(li.dataset.stepId, { enabled: !!t.checked });
       } else if (t.classList.contains('sideview-step-jointype') && li) {
         self.pipeline.update(li.dataset.stepId, { type: t.value });
       } else if (t.classList.contains('sideview-pipe-select')) {
         self.pipeline.setPipe(t.value);
+      } else if (t.classList.contains('sideview-code-select')) {
+        self.pipeline.setStyle(t.value);
       } else if (t.dataset && t.dataset.inspect) {
         var pick = t.closest('.sideview-inspector');
         var tSel = pick && pick.querySelector('[data-inspect="table"]');
@@ -4472,6 +8561,14 @@ function sendToShiny(name, value) {
       } else if (t.dataset && t.dataset.field === 'table') {
         var builder = t.closest('.sideview-builder');
         if (builder) self.renderBuilder(builder.dataset.builder, t.value);
+      }
+    });
+
+    // typing in a number box of the rule row checks it as you go (the change event waits for blur)
+    this.container.addEventListener('input', function (e) {
+      var t = e.target;
+      if (t && t.classList && (t.classList.contains('sideview-rule-from') || t.classList.contains('sideview-rule-to'))) {
+        self.onRuleControl(t);
       }
     });
 
@@ -4535,13 +8632,14 @@ function sendToShiny(name, value) {
         var arrangeCode = self.recordSort(cardName, colName, nextState);
         self.showToast('Sorted ' + colName + ' (' + (nextState === 'asc' ? 'ascending' : 'descending') + ')', 'success');
 
-        sendToShiny('column_sorted', {
+        self.send('column_sorted', {
           table: cardName,
           column: colName,
           direction: nextState,
           code: arrangeCode
         });
       }
+      self.listHook('renderTable', cardEl.dataset.cardName || 'df');
     } else {
       // Fallback for non-virtualized table
       var rows = Array.from(tbody.querySelectorAll('tr'));
@@ -4582,7 +8680,7 @@ function sendToShiny(name, value) {
         var arrangeCodeFallback = self.recordSort(cardNameFallback, colName, nextState);
         self.showToast('Sorted ' + colName + ' (' + (nextState === 'asc' ? 'ascending' : 'descending') + ')', 'success');
 
-        sendToShiny('column_sorted', {
+        self.send('column_sorted', {
           table: cardNameFallback,
           column: colName,
           direction: nextState,
@@ -4612,12 +8710,15 @@ function sendToShiny(name, value) {
       .replace(/\n/g, '\\n') + '"';
   }
 
-  function filterConditionCode(colName, op, val, isNumericCol) {
+  // lazy (arrow / duckdb): grepl() has no translation there; same code as SideviewPipeline.condition().
+  function filterConditionCode(colName, op, val, isNumericCol, lazy) {
     var escCol = escapeColIdentifier(colName);
     var numOk = isNumericCol && val !== '' && !isNaN(Number(val));
     var lit = numOk ? String(Number(val)) : rStringLiteral(val);
     switch (op) {
-      case 'contains': return 'grepl(' + rStringLiteral(val) + ', ' + escCol + ', fixed = TRUE)';
+      case 'contains':
+        if (lazy) return global.SideviewPipeline.condition(colName, 'contains', val, isNumericCol, lazy);
+        return 'grepl(' + rStringLiteral(val) + ', ' + escCol + ', fixed = TRUE)';
       case 'equals': return escCol + ' == ' + lit;
       case 'not_equals': return escCol + ' != ' + lit;
       case 'gt': return escCol + ' > ' + lit;
@@ -4770,6 +8871,7 @@ function sendToShiny(name, value) {
       }
       btn.classList.remove('active');
       self.pipeline.removeKey(headerFilterKey(cardName), 'filter');
+      self.listHook('renderTable', cardName);
       closePopover();
       self.updateConnectors();
       self.showToast('Cleared filter on ' + colName, 'info');
@@ -4831,7 +8933,7 @@ function sendToShiny(name, value) {
       btn.classList.add('active');
 
       var numericForCode = typeKnown ? isNumericCol : !isNaN(Number(val));
-      var condExpr = filterConditionCode(colName, op, val, numericForCode);
+      var condExpr = filterConditionCode(colName, op, val, numericForCode, !!self.tableLazyKind(cardName));
 
       // The preview holds one header filter per table, and so does the pipeline.
       cardEl.querySelectorAll('.sideview-filter-btn.active').forEach(function (b) {
@@ -4839,7 +8941,9 @@ function sendToShiny(name, value) {
       });
       self.pipeline.add({
         kind: 'filter', key: headerFilterKey(cardName), table: cardName,
-        conds: [condExpr], source: 'header'
+        conds: [condExpr], source: 'header',
+        specs: [op === 'contains' ? { col: colName, op: op, val: val, numeric: numericForCode } : null],
+        condCols: [colName]
       }, 'filter');
       var filterCode = self.generatedCode;
       // Server-paged tables report their count when the first block arrives.
@@ -4847,7 +8951,7 @@ function sendToShiny(name, value) {
         self.showToast('Filtered ' + colName + ' (' + matchedCount + '/' + totalRowsCount + ' rows)', 'success');
       }
 
-      sendToShiny('column_filtered', {
+      self.send('column_filtered', {
         table: cardName,
         column: colName,
         operator: op,
@@ -4855,6 +8959,7 @@ function sendToShiny(name, value) {
         condition: condExpr,
         code: filterCode
       });
+      self.listHook('renderTable', cardName);
 
       closePopover();
       self.updateConnectors();
@@ -4895,29 +9000,284 @@ function sendToShiny(name, value) {
     }
   };
 
-  SideviewEngine.prototype.showToast = function (message, type) {
-    var toast = document.createElement('div');
-    toast.className = 'sideview-toast ' + (type ? 'sideview-toast-' + type : '');
-    toast.textContent = message;
-    toast.setAttribute('role', 'status');
+  // ---- list view (text-first alternative to the canvas) ---------------------------------
+
+  SideviewEngine.prototype.noCode = function () { return isNoCode(this.generatedCode); };
+
+  SideviewEngine.prototype.iconHtml = function (name) { return icon(name); };
+
+  // Is there an LLM behind the Copilot? A module without llm_fn hides it (sv-no-llm); a module
+  // with one shows it; otherwise R must say so with data-sv-llm="true".
+  SideviewEngine.prototype.llmAvailable = function () {
+    var c = this.container;
+    if (c.classList.contains('sv-no-llm')) return false;
+    if (c.getAttribute && c.getAttribute('data-sv-llm') === 'true') return true;
+    return typeof this.options.ns === 'string';
+  };
+
+  // A reply hook for the list view; a failing hook never breaks the reply handler.
+  SideviewEngine.prototype.listHook = function (name) {
+    var lv = this.listView;
+    if (!lv || typeof lv[name] !== 'function') return;
+    try { lv[name].apply(lv, Array.prototype.slice.call(arguments, 1)); } catch (e) {
+      if (typeof console !== 'undefined' && console.warn) console.warn('[Sideview] list view ' + name + ':', e);
+    }
+  };
+
+  /**
+   * Switch between the canvas and the list view. The hidden side leaves the accessibility tree
+   * (hidden + aria-hidden), the toggles follow, the switch is announced and focus moves to the list's
+   * first heading (or back to the container). opts.silent (the starting view): none of the last two.
+   */
+  SideviewEngine.prototype.setView = function (mode, opts) {
+    if (mode !== 'canvas' && mode !== 'list') return this.view;
+    if (mode === this.view || this._destroyed) return this.view;
+    if (this.access) this.access.cancelConnect();
+    var self = this;
+    var silent = !!(opts && opts.silent);
+    var list = mode === 'list';
+    if (list) {
+      if (!this.listView) {
+        if (typeof global.SideviewListView !== 'function') {
+          if (typeof console !== 'undefined' && console.warn) console.warn('[Sideview] sv-listview.js is not loaded');
+          return this.view;
+        }
+        this.listView = new global.SideviewListView(this);
+      }
+      // a maximized card and an open popover belong to the canvas
+      this.closeActivePopover();
+      this.cards.forEach(function (card) {
+        var el = card.element;
+        if (el && el.classList.contains('is-maximized')) {
+          self.toggleMaximizeCard(el, el.querySelector('[data-action="maximize-card"]'));
+        }
+      });
+      // a hidden card measures 0: remember the sizes so a saved state keeps them
+      var geom = {};
+      this.cards.forEach(function (card) {
+        var el = card.element;
+        if (el && el.offsetWidth) geom[card.id] = { w: el.offsetWidth, h: el.offsetHeight };
+      });
+      this._hiddenGeom = geom;
+    }
+    this.view = mode;
+    [this.viewport, this.minimap, this.svg, this.hitSvg].forEach(function (el) {
+      if (!el) return;
+      el.hidden = list;
+      if (list) el.setAttribute('aria-hidden', 'true'); else el.removeAttribute('aria-hidden');
+    });
+    if (this.listView) {
+      this.listView.el.hidden = !list;
+      if (list) { this.listView.refresh(); this.movePanes('list'); } else this.movePanes('drawer');
+    }
+    var toggles = this.container.querySelectorAll('[data-sv-view-toggle]');
+    for (var i = 0; i < toggles.length; i++) toggles[i].setAttribute('aria-pressed', list ? 'true' : 'false');
+    if (!list) {
+      this._hiddenGeom = null;
+      // the first layout was deferred because the list view was showing: do it now the canvas is visible
+      if (this._needsInitialLayout && this.container.clientWidth > 0) {
+        this._needsInitialLayout = false;
+        if (this.arrangeCards(true) && !this._restoredView) this.fitAll({ maxScale: 1, minScale: Math.max(READABLE_SCALE, this.minScaleNow()) });
+        this.scheduleSnapshot();
+      }
+      // the tables were hidden while their rows may have changed: measure and draw them again
+      this.cards.forEach(function (card) {
+        var vt = card.element && card.element._virtualTable;
+        if (vt && vt.render) vt.render();
+      });
+      this.scheduleConnectorUpdate();
+    }
+    this.container.classList.toggle('sv-view-list', list);
+    if (!silent) {
+      this.announce(list ? 'List view' : 'Canvas view');
+      if (list) {
+        var h = this.listView && this.listView.el.querySelector('h2');
+        if (h) { try { h.focus({ preventScroll: false }); } catch (e) { h.focus(); } }
+      } else {
+        try { this.container.focus({ preventScroll: true }); } catch (e) { this.container.focus(); }
+      }
+      this.scheduleSnapshot();
+    }
+    return this.view;
+  };
+
+  // ---- live-region announcements ----------------------------------------------------
+
+  SideviewEngine.prototype.ensureAnnouncer = function () {
+    var el = this.container.querySelector('.sideview-announcer');
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'sideview-announcer sv-sr-only';
+      el.setAttribute('aria-live', 'polite');
+      el.setAttribute('role', 'status');
+      el.setAttribute('aria-atomic', 'true');
+      this.container.appendChild(el);
+    }
+    return el;
+  };
+
+  // Queue text for the polite live region. Messages are at least 500 ms apart; text equal to the
+  // previous message is cleared and set again 50 ms later so a screen reader speaks it again.
+  // The queue keeps the latest 3 messages, and a message with opts.coalesce replaces a queued one with
+  // the same tag, so a burst never reads stale text. opts.assertive speaks at once through a
+  // role="alert" region (used for errors). Every call is logged (announceLog, the last 50).
+  SideviewEngine.prototype.announce = function (text, opts) {
+    if (this._annDestroyed) return;
+    if (text === undefined || text === null || text === '') return;
+    text = String(text);
+    this.announceLog.push(text);
+    if (this.announceLog.length > 50) this.announceLog.shift();
+    if (opts && opts.assertive) { this.speakAlert(text); return; }
+    var tag = opts && opts.coalesce ? opts.coalesce : null;
+    if (tag) this._annQueue = this._annQueue.filter(function (m) { return m.tag !== tag; });
+    this._annQueue.push({ text: text, tag: tag });
+    while (this._annQueue.length > 3) this._annQueue.shift();
+    this.pumpAnnouncements();
+  };
+
+  SideviewEngine.prototype.speakAlert = function (text) {
+    var el = this.container.querySelector('.sideview-announcer-alert');
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'sideview-announcer-alert sv-sr-only';
+      el.setAttribute('role', 'alert');
+      this.container.appendChild(el);
+    }
+    el.textContent = '';
+    setTimeout(function () { el.textContent = text; }, 50);
+  };
+
+  SideviewEngine.prototype.pumpAnnouncements = function () {
+    var self = this;
+    if (this._annTimer || !this._annQueue.length || this._annDestroyed) return;
+    var wait = Math.max(0, this._annNextAt - Date.now());
+    this._annTimer = setTimeout(function () {
+      self._annTimer = null;
+      if (self._annDestroyed) return;
+      var item = self._annQueue.shift();
+      if (item === undefined) return;
+      var msg = item.text;
+      var el = self.ensureAnnouncer();
+      var repeat = msg === self._annPrev;
+      self._annPrev = msg;
+      self._annNextAt = Date.now() + 500 + (repeat ? 50 : 0);
+      if (repeat) {
+        el.textContent = '';
+        if (self._annRepTimer) clearTimeout(self._annRepTimer);
+        self._annRepTimer = setTimeout(function () {
+          self._annRepTimer = null;
+          if (!self._annDestroyed) el.textContent = msg;
+        }, 50);
+      } else {
+        el.textContent = msg;
+      }
+      self.pumpAnnouncements();
+    }, wait);
+  };
+
+  var STEP_KIND_WORDS = {
+    join: 'Join', filter: 'Filter', arrange: 'Sort', mutate: 'Mutate', recode: 'Recode',
+    summarise: 'Summarise', pivot: 'Reshape', supp: 'SUPP merge', derive: 'Derived table', stack: 'Stack',
+    compare: 'Compare', custom: 'Custom'
+  };
+
+  // The announced kind of a step: a stack or compare derive step has its own word
+  function stepKindWord(s) {
+    if (s.kind !== 'derive') return s.kind;
+    if (s.op === 'stack') return 'stack';
+    if (/^compare_/.test(String(s.op))) return 'compare';
+    return s.kind;
+  }
+
+  // "Join step added. 3 steps." / "Undone. 2 steps." / "Redone. 3 steps."
+  SideviewEngine.prototype.stepAnnouncement = function (kind, verb, count) {
+    var n = count + (count === 1 ? ' step.' : ' steps.');
+    if (verb === 'undone') return 'Undone. ' + n;
+    if (verb === 'redone') return 'Redone. ' + n;
+    var word = Object.prototype.hasOwnProperty.call(STEP_KIND_WORDS, kind) ? STEP_KIND_WORDS[kind] : 'Pipeline';
+    return word + ' step ' + verb + '. ' + n;
+  };
+
+  // Called from the pipeline's change emit: say what changed, by diffing the step list.
+  SideviewEngine.prototype.announceStepChange = function (label) {
+    var steps = (this.pipeline && this.pipeline.steps) || [];
+    var now = steps.map(function (s) { return { id: s.id, kind: stepKindWord(s) }; });
+    var prev = this._annSteps;
+    this._annSteps = now;
+    if (label === 'checks' || label === 'pipe' || label === 'tables' || label === 'load' || label === 'refresh') return;
+    var n = now.length;
+    var co = { coalesce: 'step' };
+    if (label === 'undo') { this.announce(this.stepAnnouncement(null, 'undone', n), co); return; }
+    if (label === 'redo') { this.announce(this.stepAnnouncement(null, 'redone', n), co); return; }
+    var ids = function (a) { return a.map(function (x) { return x.id; }); };
+    var added = now.filter(function (x) { return ids(prev).indexOf(x.id) < 0; });
+    var removed = prev.filter(function (x) { return ids(now).indexOf(x.id) < 0; });
+    if (added.length && !removed.length) {
+      var self = this;
+      added.forEach(function (x) { if (x.kind === 'join') self._annWatch[x.id] = true; });
+      this.announce(this.stepAnnouncement(added.length === 1 ? added[0].kind : null, 'added', n), co);
+    } else if (removed.length && !added.length) {
+      if (removed.length > 1 || label === 'clear') this.announce('Steps cleared.', co);
+      else this.announce(this.stepAnnouncement(removed[0].kind, 'removed', n), co);
+    }
+  };
+
+  // `key` (optional) names a toast that is updated in place instead of stacked, e.g. progress.
+  SideviewEngine.prototype.showToast = function (message, type, key, opts) {
     var stack = this.container.querySelector('.sideview-toast-stack');
     if (!stack) {
       stack = document.createElement('div');
       stack.className = 'sideview-toast-stack';
-      stack.setAttribute('aria-live', 'polite');
       this.container.appendChild(stack);
     }
-    stack.appendChild(toast);
-    setTimeout(function () {
-      toast.classList.add('visible');
-    }, 10);
+    // Errors are alerts (spoken at once); every other toast is spoken through the polite announcer.
+    var isError = type === 'danger' || type === 'error';
+    var silent = opts && opts.silent;
+    var toast = null;
+    if (key) {
+      var live = stack.querySelectorAll('.sideview-toast');
+      for (var i = 0; i < live.length; i++) {
+        if (live[i].getAttribute('data-toast-key') === String(key)) toast = live[i];
+      }
+    }
+    if (toast && isError && toast.getAttribute('data-toast-type') !== String(type || '')) {
+      // a new alert element, so role="alert" is announced
+      clearTimeout(toast._hideTimer);
+      clearTimeout(toast._removeTimer);
+      toast.remove();
+      toast = null;
+    }
+    if (toast) {
+      clearTimeout(toast._hideTimer);
+      clearTimeout(toast._removeTimer);
+      var typeChanged = toast.getAttribute('data-toast-type') !== String(type || '');
+      toast.className = 'sideview-toast visible ' + (type ? 'sideview-toast-' + type : '');
+      toast.textContent = message;
+      toast.setAttribute('data-toast-type', type || '');
+      if (isError) toast.setAttribute('role', 'alert'); else toast.removeAttribute('role');
+      if (!isError && !silent && typeChanged) this.announce(message);
+    } else {
+      toast = document.createElement('div');
+      toast.className = 'sideview-toast ' + (type ? 'sideview-toast-' + type : '');
+      toast.textContent = message;
+      toast.setAttribute('data-toast-type', type || '');
+      if (isError) toast.setAttribute('role', 'alert');
+      if (key) toast.setAttribute('data-toast-key', String(key));
+      stack.appendChild(toast);
+      setTimeout(function () {
+        toast.classList.add('visible');
+      }, 10);
+      if (!isError && !silent) this.announce(message);
+    }
     // Errors carry a fix hint, so they stay up longer.
-    var ttl = (type === 'danger' || type === 'warning') ? 9000 : 4500;
-    setTimeout(function () {
+    var ttl = (isError || type === 'warning') ? 9000 : 4500;
+    toast._hideTimer = setTimeout(function () {
       toast.classList.remove('visible');
-      setTimeout(function () { toast.remove(); }, 300);
+      toast._removeTimer = setTimeout(function () { toast.remove(); }, 300);
     }, ttl);
   };
+
+  var LAZY_ERROR_HINT = 'This step may need data in R: move collect() above it.';
 
   SideviewEngine.prototype.registerShinyHandlers = function () {
     var self = this;
@@ -4926,21 +9286,24 @@ function sendToShiny(name, value) {
     }
 
     // Code update from R server
-    global.Shiny.addCustomMessageHandler('sideview_console_result', function (data) {
+    self.onMessage('sideview_console_result', function (data) {
       if (data && data.message) {
         self.showToast(data.message, data.success ? 'success' : 'warning');
       }
     });
 
-    global.Shiny.addCustomMessageHandler('sideview_inject_result', function (data) {
+    self.onMessage('sideview_inject_result', function (data) {
       if (data && data.message) {
         self.showToast(data.message, data.success ? 'success' : 'warning');
       }
     });
 
-    global.Shiny.addCustomMessageHandler('sideview_eval_result', function (data) {
+    self.onMessage('sideview_eval_result', function (data) {
       if (data && data.message) {
-        self.showToast(data.message, data.success ? 'success' : 'danger');
+        var text = data.message;
+        // A step that works on a data frame may have no arrow / duckdb translation.
+        if (!data.success && self.pipeline.hasLazy()) text += ' ' + LAZY_ERROR_HINT;
+        self.showToast(text, data.success ? 'success' : 'danger');
       }
     });
 
@@ -4948,7 +9311,7 @@ function sendToShiny(name, value) {
     // (source "event") are ignored, Copilot replies wait for the user to press
     // "Replace pipeline", auto-clean code is appended as a step, and anything
     // else (AI bar, older servers) replaces the pipeline, undoably.
-    global.Shiny.addCustomMessageHandler('sideview_code_update', function (data) {
+    self.onMessage('sideview_code_update', function (data) {
       if (!data) return;
       var src = data.source || '';
       if (src === 'event' || src === 'copilot') return;
@@ -4962,14 +9325,14 @@ function sendToShiny(name, value) {
       self.updateDrawerCode(data.code, src === 'ai' ? 'AI code' : 'code from R');
     });
 
-    global.Shiny.addCustomMessageHandler('sideview_ai_status', function (data) {
+    self.onMessage('sideview_ai_status', function (data) {
       self.setAiBusy(false);
       if (data && data.message) {
         self.showToast(data.message, data.success ? 'success' : 'danger');
       }
     });
 
-    global.Shiny.addCustomMessageHandler('sideview_copilot_reply', function (data) {
+    self.onMessage('sideview_copilot_reply', function (data) {
       self.setAiBusy(false);
       if (!data) return;
       var chatMessages = self.container.querySelector('.sideview-chat-messages');
@@ -4978,16 +9341,24 @@ function sendToShiny(name, value) {
       var assistantBubble = document.createElement('div');
       assistantBubble.className = 'sideview-chat-bubble sideview-chat-assistant';
 
-      if (data.text) {
-        var textWithoutFences = data.text.replace(/```(?:\{?[a-zA-Z0-9_,-]*\}?)?[\s\S]*?```/g, '').trim();
-        var displayText = textWithoutFences || (data.code ? 'Here is the requested tidyverse transformation:' : data.text);
+      // Keep the reply's order: prose before the code, the code, then prose after it.
+      var parts = global.SideviewPipeline.splitReply(data.text);
+      var hasCode = !!(data.code && data.code.trim());
+      var addText = function (txt) {
         var textEl = document.createElement('div');
         textEl.className = 'sideview-chat-bubble-text';
-        textEl.textContent = displayText;
+        textEl.textContent = txt;
         assistantBubble.appendChild(textEl);
+      };
+      if (parts.before) {
+        addText(parts.before);
+      } else if (hasCode && !parts.after) {
+        addText('Here is the requested tidyverse transformation:');
+      } else if (!hasCode && data.text) {
+        addText(data.text);
       }
 
-      if (data.code && data.code.trim()) {
+      if (hasCode) {
         var codeEl = document.createElement('pre');
         codeEl.className = 'sideview-chat-code';
         codeEl.textContent = data.code.trim();
@@ -5010,13 +9381,20 @@ function sendToShiny(name, value) {
         actionsEl.appendChild(insertBtn);
         assistantBubble.appendChild(actionsEl);
       }
+      if (parts.after) addText(parts.after);
 
       chatMessages.appendChild(assistantBubble);
       chatMessages.scrollTop = chatMessages.scrollHeight;
+      if (hasCode) {
+        var nLines = data.code.trim().split(/\r?\n/).length;
+        self.announce('Copilot replied, ' + nLines + (nLines === 1 ? ' line' : ' lines') + ' of code.');
+      } else {
+        self.announce('Copilot replied.');
+      }
     });
 
     // Row window for a large card (reply to sideview_rows_request)
-    global.Shiny.addCustomMessageHandler('sideview_rows', function (data) {
+    self.onMessage('sideview_rows', function (data) {
       if (!data || data.card_id === undefined) return;
       var meta = self.cards.get(data.card_id);
       if (!meta) {
@@ -5034,26 +9412,27 @@ function sendToShiny(name, value) {
     });
 
     // Suggested mappings from server
-    global.Shiny.addCustomMessageHandler('sideview_suggested_mappings', function (data) {
+    self.onMessage('sideview_suggested_mappings', function (data) {
       if (data) {
         self.renderSuggestedSplines(data);
+        self.listHook('onSuggested', data);
       }
     });
 
     // Column profile computed in R on the full data (reply to column_profile_request)
-    global.Shiny.addCustomMessageHandler('sideview_column_profile', function (data) {
+    self.onMessage('sideview_column_profile', function (data) {
       self.onColumnProfile(data);
     });
 
     // Workspace written by R (reply to state_save)
-    global.Shiny.addCustomMessageHandler('sideview_state_saved', function (data) {
+    self.onMessage('sideview_state_saved', function (data) {
       if (!data || data.cancelled) return;
       if (data.error) self.showToast('Workspace not saved: ' + data.error, 'danger');
       else self.showToast('Workspace saved to ' + data.path, 'success');
     });
 
     // Workspace chosen in RStudio's dialog (reply to state_open_request)
-    global.Shiny.addCustomMessageHandler('sideview_state_loaded', function (data) {
+    self.onMessage('sideview_state_loaded', function (data) {
       if (!data || data.cancelled) return;
       if (data.error) { self.showToast('Workspace not opened: ' + data.error, 'danger'); return; }
       try { self.openState(JSON.parse(data.json)); } catch (err) {
@@ -5061,20 +9440,112 @@ function sendToShiny(name, value) {
       }
     });
 
+    // Cards, state and highlights driven from R (a module's sideview_proxy)
+    self.onMessage('sideview_card_add', function (data) {
+      if (!data || !data.card) return;
+      var known = !!(data.card.name && self.cardMetaByName(data.card.name));
+      var pend = data.card.derived && data.request_id !== undefined && data.request_id !== null
+        ? self.derivePending[String(data.request_id)] : null;
+      self.addCardFromR(data.card);
+      if (data.card.derived && data.card.name && self.cardMetaByName(data.card.name)) {
+        self.derivedArrived(data, pend, known);
+        return;
+      }
+      // the first population (initial) and a name already on the canvas are not announced
+      if (!data.initial && !known && data.card.name && self.cardMetaByName(data.card.name)) {
+        self.announce('Table ' + data.card.name + ' added.');
+      }
+    });
+    self.onMessage('sideview_derive_result', function (data) { self.derivedFailed(data); });
+    self.onMessage('sideview_card_replace', function (data) {
+      if (data && data.card) {
+        if (self.replaceCard(data.card)) self.announce('Table ' + data.card.name + ' replaced.');
+      }
+    });
+    self.onMessage('sideview_card_remove', function (data) {
+      // R removed it: a derived table R no longer holds is not asked of R again before an input comes back
+      if (data && data.name && self.pipeline.steps.some(function (st) { return st.kind === 'derive' && st.table === data.name; })) {
+        self._rRemoved[String(data.name)] = true;
+      }
+      if (data && self.removeCard(data.name)) self.announce('Table ' + data.name + ' removed.');
+    });
+    // display and codegen only: the browser composes the code, R evaluates nothing
+    self.onMessage('sideview_code_style', function (data) {
+      if (data) self.pipeline.setStyle(data.style);
+    });
+    self.onMessage('sideview_state_set', function (data) {
+      if (!data || data.state === undefined || data.state === null) return;
+      var state;
+      try { state = typeof data.state === 'string' ? JSON.parse(data.state) : data.state; } catch (err) {
+        self.showToast('State not applied: ' + err.message, 'danger');
+        return;
+      }
+      self.clearOperations(true);
+      var out = self.applyState(state, { silent: true });
+      self.pipeline.undoStack = [];
+      self.pipeline.redoStack = [];
+      if (out.missing.length) self.showToast(stateSummary(out), 'warning');
+    });
+    // A module started without llm_fn: hide the AI bar and the Copilot tab.
+    self.onMessage('sideview_llm', function (data) {
+      self.container.classList.toggle('sv-no-llm', !!data && data.enabled === false);
+      if (self.listView) self.listView.updateSections();
+    });
+    self.onMessage('sideview_highlight', function (data) {
+      if (data) self.highlightColumns(data.name, data.cols);
+    });
+
+    // A short notice from R (the preview fallback, codebook progress). showToast uses textContent.
+    self.onMessage('sideview_toast', function (data) {
+      if (!data || !data.text) return;
+      self.showToast(String(data.text), data.type || 'info', data.id);
+      // The notice is about a card whose link was lost: it answers from its preview from now on.
+      if (data.card) self.markCardPreview(String(data.card));
+    });
+
+    // Tag changes on other cards after R re-resolved the CDISC tags: {tags: {card_id: tag | null}}.
+    // An id this canvas does not hold (a card since removed) is ignored without a word.
+    self.onMessage('sideview_cdisc_update', function (data) {
+      if (data && data.tags) self.setCdiscTags(data.tags);
+    });
+
     // Codebook written by R (reply to codebook_export)
-    global.Shiny.addCustomMessageHandler('sideview_codebook_saved', function (data) {
+    self.onMessage('sideview_codebook_saved', function (data) {
       if (!data || data.cancelled) return;
-      if (data.error) self.showToast('Codebook not saved: ' + data.error, 'danger');
-      else self.showToast('Codebook saved to ' + data.path, 'success');
+      if (data.error) { self.showToast('Codebook not saved: ' + data.error, 'danger'); return; }
+      if (typeof data.csv === 'string') {
+        // a module: R sends the text, the browser saves it
+        self.lastCodebookCsv = data.csv;
+        try {
+          downloadText(data.csv, String(data.filename || 'codebook.csv'), 'text/csv');
+          self.showToast('Codebook downloaded.', 'success');
+        } catch (err) {
+          self.showToast('Download blocked: ' + err.message, 'danger');
+        }
+        return;
+      }
+      self.showToast('Codebook saved to ' + data.path, 'success');
     });
 
     // Join diagnostics computed in R on the full data (reply to join_diagnostics_request)
-    global.Shiny.addCustomMessageHandler('sideview_join_diagnostics', function (data) {
+    self.onMessage('sideview_supp_check', function (data) {
+      self.onSuppCheck(data);
+    });
+
+    self.onMessage('sideview_stack_check', function (data) {
+      self.onStackCheck(data);
+    });
+
+    self.onMessage('sideview_compare', function (data) {
+      self.onCompare(data);
+    });
+
+    self.onMessage('sideview_join_diagnostics', function (data) {
       self.onJoinDiagnostics(data);
     });
 
     // Discrepancy report update
-    global.Shiny.addCustomMessageHandler('sideview_discrepancies', function (data) {
+    self.onMessage('sideview_discrepancies', function (data) {
       if (!data) return;
       // Shiny serialises data frames column-wise and length-1 vectors as scalars.
       data.fuzzy_matches = rowsFromColumns(data.fuzzy_matches);
@@ -5109,8 +9580,15 @@ function sendToShiny(name, value) {
           '    <span>' + exactCnt + ' matched · ' + fuzzyCnt + ' fuzzy · ' + diffCnt + ' diff</span>',
           '  </div>'
         ];
+        // R compares the rows it holds: for a lazy card, its preview only (labelled, not rerun)
+        var discParts = previewParts(self, [data.from_table, data.to_table]);
+        var discNote = basisNoteText(discParts);
+        if (discNote) discHtml.push('  ' + basisNoteHtml(discParts));
         if (fuzzyCnt > 0 || (data.only_in_x && data.only_in_x.length > 0)) {
-          discHtml.push('  <button class="sideview-btn sideview-btn-auto-clean" data-action="apply-auto-clean">Apply Suggested Cleanups</button>');
+          var cleanTitle = discNote ? ' title="' + escapeHtml('Cleanups suggested from the first ' +
+            discNote.replace(/^Based on the first /, '')) + '"' : '';
+          discHtml.push('  <button class="sideview-btn sideview-btn-auto-clean" data-action="apply-auto-clean"' +
+            cleanTitle + '>Apply Suggested Cleanups</button>');
         }
         discHtml.push('</div>');
         discHtml.push('<pre class="sideview-code-block"><code class="sideview-code-text">' + escapeHtml(self.generatedCode || '# Discrepancy checked') + '</code></pre>');

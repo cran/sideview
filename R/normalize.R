@@ -36,7 +36,10 @@ new_sideview_card <- function(id = NULL,
                               col_types = NULL,
                               widget = NULL,
                               is_lazy = FALSE,
-                              lazy_source = NULL) {
+                              lazy_source = NULL,
+                              source = NULL,
+                              code_ref = NULL,
+                              derived = NULL) {
   type <- match.arg(type)
 
   if (is.null(id) || length(id) == 0L || is.na(id[1]) || !nzchar(as.character(id[1]))) {
@@ -60,7 +63,21 @@ new_sideview_card <- function(id = NULL,
     }
   }
 
-  structure(
+  if (is.null(code_ref) || length(code_ref) == 0L || is.na(code_ref[1]) || !nzchar(as.character(code_ref[1]))) {
+    code_ref <- name
+  } else {
+    code_ref <- as.character(code_ref[1])
+  }
+
+  # Labels as the table carries them, before any row cap or preview cut.
+  col_labels <- NULL
+  if (is.data.frame(data)) {
+    labs <- lapply(data, function(col) attr(col, "label", exact = TRUE))
+    col_labels <- Filter(function(l) is.character(l) && length(l) == 1L, labs)
+    if (!length(col_labels)) col_labels <- NULL
+  }
+
+  card <- structure(
     list(
       id = id,
       name = name,
@@ -71,10 +88,20 @@ new_sideview_card <- function(id = NULL,
       col_types = col_types,
       widget = widget,
       is_lazy = isTRUE(is_lazy),
-      lazy_source = lazy_source
+      lazy_source = lazy_source,
+      source = source,
+      code_ref = code_ref
     ),
     class = c("sideview_card", "list")
   )
+  if (!is.null(col_labels)) card$col_labels <- col_labels
+  # A derived card (rows behind a check count) takes the tag of the card it keeps: the caller sets it.
+  if (!is.null(derived)) card$derived <- derived
+  if (identical(type, "grid") && is.null(derived)) {
+    src <- if (!is.null(source)) source else data
+    if (!is.null(src)) card$cdisc <- sv_cdisc_detect_safely(src, name)
+  }
+  card
 }
 
 #' @export
@@ -294,7 +321,8 @@ normalize_arrow_object <- function(x, name = NULL, id = NULL, default_name = "Ar
     dims = dims,
     col_types = col_types,
     is_lazy = TRUE,
-    lazy_source = "arrow"
+    lazy_source = "arrow",
+    source = x
   )
 }
 
@@ -410,12 +438,13 @@ sv_normalize.tbl_duckdb_connection <- function(x, name = NULL, id = NULL, ...) {
     dims = dims,
     col_types = col_types,
     is_lazy = TRUE,
-    lazy_source = "duckdb"
+    lazy_source = "duckdb",
+    source = x
   )
 }
 
 #' @export
-sv_normalize.duckdb_connection <- function(x, name = NULL, id = NULL, ...) {
+sv_normalize.duckdb_connection <- function(x, name = NULL, id = NULL, expr = NULL, ...) {
   if (!requireNamespace("duckdb", quietly = TRUE)) {
     stop("Package 'duckdb' must be installed to normalize DuckDB objects.", call. = FALSE)
   }
@@ -460,7 +489,13 @@ sv_normalize.duckdb_connection <- function(x, name = NULL, id = NULL, ...) {
     tbl_obj <- tryCatch(dplyr::tbl(x, tbl_name), error = function(e) NULL)
     if (!is.null(tbl_obj)) {
       display_name <- if (!is.null(name) && nzchar(name)) name else tbl_name
-      return(sv_normalize(tbl_obj, name = display_name, id = id, ...))
+      card <- sv_normalize(tbl_obj, name = display_name, id = id, ...)
+      card$source <- tbl_obj
+      # the name as an R string literal: a quote or backslash in it must still parse
+      card$code_ref <- sprintf('dplyr::tbl(%s, %s)',
+                               if (is.null(expr) || !nzchar(expr)) card$name else expr,
+                               encodeString(tbl_name, quote = '"'))
+      return(card)
     }
   }
 
@@ -511,8 +546,8 @@ print.sideview_card <- function(x, ...) {
     cat("  Lazy: TRUE\n")
   }
   if (!is.null(x$dims)) {
-    rows_str <- if (is.na(x$dims[1])) "?" else as.character(x$dims[1])
-    cols_str <- if (is.na(x$dims[2])) "?" else as.character(x$dims[2])
+    rows_str <- if (is.na(x$dims[1])) "?" else fmt_n(x$dims[1])
+    cols_str <- if (is.na(x$dims[2])) "?" else fmt_n(x$dims[2])
     cat(sprintf("  Dims: %s rows x %s cols\n", rows_str, cols_str))
   }
   invisible(x)

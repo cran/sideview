@@ -175,3 +175,177 @@ test_that("renderSideview generates a shiny render function", {
   expect_true(is.function(r_fn))
   expect_true(inherits(r_fn, "shiny.render.function"))
 })
+
+test_that("sideview_widget cuts long data-frame tables to max_rows and flags them", {
+  big <- data.frame(id = 1:50, v = rnorm(50))
+  small <- data.frame(a = 1:3)
+  expect_message(w <- sideview_widget(big, small, max_rows = 10), "first 10 rows of big [(]50 rows[)]")
+  cards <- w$x$cards
+  expect_equal(nrow(cards[[1]]$data), 10)
+  expect_true(isTRUE(cards[[1]]$truncated))
+  expect_equal(cards[[1]]$totalRows, 50L)
+  expect_equal(nrow(cards[[2]]$data), 3)
+  expect_null(cards[[2]]$truncated)
+})
+
+test_that("max_rows = Inf embeds every row and stays quiet", {
+  big <- data.frame(id = 1:50)
+  expect_silent(w <- sideview_widget(big, max_rows = Inf))
+  expect_equal(nrow(w$x$cards[[1]]$data), 50)
+  expect_null(w$x$cards[[1]]$truncated)
+})
+
+test_that("the default cap is 5000 and a bad max_rows is refused", {
+  expect_equal(formals(sideview_widget)$max_rows, 5000)
+  expect_equal(formals(save_sideview)$max_rows, 5000)
+  expect_error(sideview_widget(mtcars, max_rows = 0), "max_rows")
+  expect_error(sideview_widget(mtcars, max_rows = "a"), "max_rows")
+  expect_error(sideview_widget(mtcars, max_rows = c(1, 2)), "max_rows")
+})
+
+test_that("no row-cap message while knitting", {
+  old <- options(knitr.in.progress = TRUE)
+  on.exit(options(old))
+  expect_silent(sideview_widget(data.frame(id = 1:20), max_rows = 5))
+})
+
+test_that("save_sideview passes max_rows to the widget it builds", {
+  skip_if_not_installed("htmlwidgets")
+  out <- tempfile(fileext = ".html")
+  on.exit(unlink(out))
+  expect_message(save_sideview(data.frame(id = 1:30), file = out, max_rows = 5), "first 5 rows")
+  expect_true(file.exists(out))
+})
+
+test_that("Positron gets the browser viewer; dialog falls back there with one message", {
+  withr::local_envvar(POSITRON = "1")
+  expect_true(sv_is_positron())
+  expect_identical(deparse(body(sv_default_viewer())), deparse(body(sv_default_viewer())))
+  expect_message(v <- sv_resolve_viewer("dialog", "T"), "no dialog viewer")
+  expect_identical(format(v), format(shiny::browserViewer()))
+  expect_silent(sv_resolve_viewer("browser", "T"))
+  expect_identical(format(sv_default_viewer()), format(shiny::browserViewer()))
+})
+
+test_that("outside Positron the dialog shorthand is untouched", {
+  withr::local_envvar(POSITRON = "", POSITRON_VERSION = "")
+  expect_false(sv_is_positron())
+  expect_silent(v <- sv_resolve_viewer("dialog", "T"))
+  expect_identical(sv_resolve_viewer(shiny::paneViewer(), "T") |> class(), "function")
+})
+
+test_that("widget cards carry cdisc and keep labels past max_rows", {
+  f <- sv_cdisc_fixtures()
+  dm <- f$dm[rep(1:4, 5), ]
+  attr(dm$USUBJID, "label") <- "Unique Subject Identifier"
+  w <- sideview_widget(dm = dm, max_rows = 5)
+  expect_identical(w$x$cards[[1]]$cdisc$domain, "DM")
+  expect_identical(w$x$cards[[1]]$col_labels$USUBJID, "Unique Subject Identifier")
+})
+
+test_that("evidence is always an array", {
+  f <- sv_cdisc_fixtures()
+  w <- sideview_widget(dm = f$dm)
+  js <- jsonlite::toJSON(w$x$cards[[1]]$cdisc, auto_unbox = TRUE)
+  expect_match(as.character(js), "\"evidence\":[[]")
+})
+
+test_that("cdisc is checked and passed through save_sideview", {
+  expect_error(sideview_widget(mtcars, cdisc = TRUE), "cdisc")
+  f <- sv_cdisc_fixtures()
+  tf <- tempfile(fileext = ".html")
+  on.exit(unlink(tf))
+  save_sideview(f$dm, file = tf, cdisc = FALSE)
+  expect_false(grepl("\"cdisc\":{", paste(readLines(tf, warn = FALSE), collapse = "\n"), fixed = TRUE))
+})
+
+test_that("evidence stays an array when it has one element", {
+  f <- sv_cdisc_fixtures()
+  w <- sideview_widget(dm = f$dm, cdisc = c(dm = "DM"))
+  expect_length(w$x$cards[[1]]$cdisc$evidence, 1L)
+  js <- as.character(jsonlite::toJSON(w$x$cards[[1]]$cdisc, auto_unbox = TRUE))
+  expect_match(js, "\"evidence\":[[]\"set by cdisc =\"[]]")
+})
+
+test_that("save_sideview writes the tag for auto and not for FALSE", {
+  skip_if_not(rmarkdown::pandoc_available(), "pandoc is not available")
+  f <- sv_cdisc_fixtures()
+  read_html <- function(cdisc) {
+    tf <- tempfile(fileext = ".html")
+    on.exit(unlink(tf))
+    save_sideview(f$dm, file = tf, cdisc = cdisc)
+    paste(readLines(tf, warn = FALSE), collapse = "
+")
+  }
+  expect_true(grepl("\"cdisc\":{", read_html("auto"), fixed = TRUE))
+  expect_false(grepl("\"cdisc\":{", read_html(FALSE), fixed = TRUE))
+})
+
+test_that("sideview_widget carries the sideview.shortcuts option", {
+  expect_true(sideview_widget(mtcars)$x$options$shortcuts)
+  withr::with_options(list(sideview.shortcuts = FALSE),
+    expect_false(sideview_widget(mtcars)$x$options$shortcuts))
+  expect_false(sideview_widget(mtcars, options = list(shortcuts = FALSE))$x$options$shortcuts)
+  withr::with_options(list(sideview.shortcuts = FALSE),
+    expect_true(sideview_widget(mtcars, options = list(shortcuts = TRUE))$x$options$shortcuts))
+})
+
+test_that("sideview_widget carries view and the sideview.view option", {
+  expect_equal(sideview_widget(mtcars)$x$options$view, "canvas")
+  expect_equal(sideview_widget(mtcars, view = "list")$x$options$view, "list")
+  expect_equal(withr::with_options(list(sideview.view = "list"), sideview_widget(mtcars))$x$options$view, "list")
+  expect_error(sideview_widget(mtcars, view = "grid"), "should be one of")
+})
+
+test_that("an explicit options$view wins and is validated", {
+  expect_equal(sideview_widget(mtcars, options = list(view = "list"))$x$options$view, "list")
+  expect_equal(withr::with_options(list(sideview.view = "list"),
+                 sideview_widget(mtcars, options = list(view = "canvas"))$x$options$view), "canvas")
+  expect_error(sideview_widget(mtcars, options = list(view = "bogus")), "should be one of")
+  expect_error(sideview_widget(mtcars, view = NA_character_), "must be NULL|should be one of|'arg'")
+  expect_error(sideview_widget(mtcars, view = "List"), "should be one of")
+  expect_error(sideview_widget(mtcars, view = c("canvas", "list")), "must be of length 1")
+  withr::with_options(list(sideview.view = "bogus"),
+    expect_error(sideview_widget(mtcars), "should be one of"))
+})
+
+test_that("save_sideview(view =) reaches the widget options", {
+  tf <- tempfile(fileext = ".html"); on.exit(unlink(tf))
+  save_sideview(mtcars, file = tf, view = "list")
+  expect_true(grepl('"view":"list"', paste(readLines(tf, warn = FALSE), collapse = "\n"), fixed = TRUE))
+})
+
+# ---- code_style (E1) --------------------------------------------------------
+
+test_that("code_style is match.arg-checked and reaches options$codeStyle", {
+  expect_error(sideview_widget(mtcars, code_style = "base"), "should be one of")
+  expect_error(sideview(mtcars, code_style = "base", run = FALSE), "should be one of")
+  expect_error(sideviewServer("x", code_style = "base"), "should be one of")
+  expect_error(save_sideview(mtcars, tempfile(fileext = ".html"), code_style = "base"), "should be one of")
+  expect_identical(sideview_widget(mtcars)$x$options$codeStyle, "dplyr")
+  expect_identical(sideview_widget(mtcars, code_style = "pharmaverse")$x$options$codeStyle, "pharmaverse")
+})
+
+test_that("sideview_ui writes data-sv-code-style", {
+  html <- as.character(sideview_ui(list(), code_style = "pharmaverse"))
+  expect_match(html, 'data-sv-code-style="pharmaverse"', fixed = TRUE)
+  expect_match(as.character(sideview_ui(list())), 'data-sv-code-style="dplyr"', fixed = TRUE)
+  expect_error(sideview_ui(list(), code_style = "base"), "should be one of")
+})
+
+test_that("save_sideview keeps the widget's style unless code_style is given", {
+  skip_if_not_installed("htmlwidgets")
+  w <- sideview_widget(mtcars, code_style = "pharmaverse")
+  seen <- NULL
+  testthat::local_mocked_bindings(saveWidget = function(widget, ...) { seen <<- widget$x$options$codeStyle; invisible() },
+                                  .package = "htmlwidgets")
+  f <- tempfile(fileext = ".html")
+  save_sideview(w, f)
+  expect_identical(seen, "pharmaverse")
+  save_sideview(w, f, code_style = "dplyr")
+  expect_identical(seen, "dplyr")
+  save_sideview(mtcars, f, code_style = "pharmaverse")
+  expect_identical(seen, "pharmaverse")
+  save_sideview(mtcars, f)
+  expect_identical(seen, "dplyr")
+})

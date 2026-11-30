@@ -77,7 +77,7 @@ test_that("sv_save_state and sv_load_state roundtrip with JSON", {
   loaded <- sv_load_state(tf)
   expect_s3_class(loaded, "sideview_state")
   expect_s3_class(loaded, "list")
-  expect_equal(loaded$version, "0.2.0")
+  expect_equal(loaded$version, "0.3.0")
   expect_equal(loaded$canvas$zoom, 1.5)
   expect_equal(loaded$canvas$pan_x, 100.0)
   expect_equal(loaded$canvas$pan_y, -50.0)
@@ -127,7 +127,7 @@ test_that("sv_save_state and sv_load_state roundtrip with RDS", {
   
   loaded <- sv_load_state(tf)
   expect_s3_class(loaded, "sideview_state")
-  expect_equal(loaded, sample_state)
+  expect_equal(loaded, utils::modifyList(sample_state, list(version = "0.3.0")), ignore_attr = FALSE)
 })
 
 test_that("sv_save_state supports explicit format argument", {
@@ -188,7 +188,7 @@ test_that("sv_load_state loads non-standard extensions when format is explicitly
   # With explicit format = "json", it succeeds
   loaded <- sv_load_state(tf_custom, format = "json")
   expect_s3_class(loaded, "sideview_state")
-  expect_equal(loaded$version, "0.2.0")
+  expect_equal(loaded$version, "0.3.0")
   expect_equal(loaded$canvas$zoom, 1.25)
   expect_equal(loaded$canvas$pan_x, 42)
 })
@@ -282,6 +282,23 @@ test_that("sv_state_json keeps nulls, one-element arrays and full precision", {
   expect_identical(sv_state_json(sv_load_state(tf)), js)
   expect_error(sv_state_from_json("[1, 2]"), "root object must be a list")
   expect_error(sv_state_from_json(""), "expected JSON text")
+})
+
+test_that("a card's optional user_sized flag survives JSON and a file round trip", {
+  js <- paste0('{"version":"0.3.0","canvas":{"zoom":1,"pan_x":0,"pan_y":0},"cards":[',
+               '{"id":"c1","name":"a","x":0,"y":0,"width":500,"height":300,"minimized":false,"sorts":[],"filters":[],"user_sized":true},',
+               '{"id":"c2","name":"b","x":0,"y":0,"width":640,"height":427,"minimized":false,"sorts":[],"filters":[]}],',
+               '"connections":[],"pipeline":{"code":"","active_tab":"pipeline"}}')
+  st <- sv_state_from_json(js)
+  expect_true(st$cards[[1]]$user_sized)
+  expect_null(st$cards[[2]]$user_sized)
+  out <- sv_state_json(st)
+  expect_match(out, '"user_sized":true', fixed = TRUE)
+  expect_equal(lengths(regmatches(out, gregexpr("user_sized", out, fixed = TRUE))), 1)
+  tf <- tempfile(fileext = ".json")
+  on.exit(unlink(tf), add = TRUE)
+  sv_save_state(st, tf)
+  expect_identical(sv_state_json(sv_load_state(tf)), out)
 })
 
 test_that("sv_as_state accepts NULL, a state, a list or a file path", {
@@ -407,4 +424,161 @@ test_that("the server saves the canvas state and opens one from the file dialog"
     msgs <- session$userData$custom_messages
     expect_true(isTRUE(msgs[[length(msgs)]]$message$cancelled))
   })
+})
+
+test_that("an old or unversioned state is stamped with the current schema", {
+  old <- sv_state_from_json('{"canvas":{"zoom":1},"cards":[],"connections":[],"pipeline":{"code":"x"}}')
+  expect_equal(old$version, "0.3.0")
+  expect_equal(old$pipeline$code, "x")
+  v2 <- sv_state_from_json('{"version":"0.2.1","cards":[]}')
+  expect_equal(v2$version, "0.3.0")
+  cur <- sv_state_from_json('{"version":"0.3.0","cards":[]}')
+  expect_equal(cur$version, "0.3.0")
+})
+
+test_that("a newer state loads with one warning and is left as it is", {
+  expect_warning(st <- sv_state_from_json('{"version":"9.0.0","cards":[],"future":1}'), "newer sideview")
+  expect_equal(st$version, "9.0.0")
+  expect_equal(st$future, 1)
+  tf <- tempfile(fileext = ".json")
+  on.exit(unlink(tf))
+  writeLines('{"version":"9.0.0","cards":[]}', tf)
+  expect_warning(sv_load_state(tf), "newer sideview")
+})
+
+test_that("an unreadable version is left alone, and migrations run in order", {
+  st <- sv_state_from_json('{"version":"banana","cards":[]}')
+  expect_equal(st$version, "banana")
+  local_mocked_bindings(sv_state_migrations = list("0.2.0" = function(s) { s$migrated <- TRUE; s }))
+  m <- sv_migrate_state(list(version = "0.2.0", cards = list()))
+  expect_true(m$migrated)
+  expect_equal(m$version, "0.3.0")
+})
+
+test_that("a saved state round-trips with the current version", {
+  tf <- tempfile(fileext = ".json")
+  on.exit(unlink(tf))
+  sv_save_state(new_sideview_state(), tf)
+  expect_silent(st <- sv_load_state(tf))
+  expect_equal(st$version, "0.3.0")
+})
+
+test_that("labels_row survives a JSON round trip", {
+  st <- sv_state_from_json(sv_state_json(list(version = "0.3.0", view = list(labels_row = TRUE))))
+  expect_true(st$view$labels_row)
+  st <- sv_state_from_json(sv_state_json(list(version = "0.3.0", view = list(labels_row = FALSE))))
+  expect_false(st$view$labels_row)
+})
+
+test_that("a state without view still loads", {
+  st <- sv_state_from_json(sv_state_json(new_sideview_state()))
+  expect_null(st$view)
+  expect_equal(st$version, "0.3.0")
+})
+
+test_that("state never carries cdisc", {
+  ae <- data.frame(STUDYID = "S", DOMAIN = "AE", USUBJID = "1", AETERM = "x")
+  card <- sv_normalize(ae, name = "ae")
+  expect_false(is.null(card$cdisc))
+  st <- new_sideview_state(cards = list(c(unclass(card), list(x = 1, y = 2))), pipeline = list(code = ""))
+  expect_false(grepl('"cdisc"', sv_state_json(st), fixed = TRUE))
+})
+
+test_that("view.mode survives a JSON round trip and an invalid one is dropped", {
+  txt <- '{"version":"0.3.0","view":{"labels_row":true,"mode":"list"}}'
+  st <- sv_state_from_json(txt)
+  expect_equal(st$view$mode, "list")
+  expect_true(st$view$labels_row)
+  back <- sv_state_from_json(sv_state_json(st))
+  expect_equal(back$view, list(labels_row = TRUE, mode = "list"))
+  st <- sv_state_from_json('{"version":"0.3.0","view":{"mode":"canvas"}}')
+  expect_equal(st$view$mode, "canvas")
+  st <- sv_state_from_json('{"version":"0.3.0","view":{"labels_row":true,"mode":"grid"}}')
+  expect_null(st$view$mode)
+  expect_true(st$view$labels_row)
+  st <- sv_state_from_json('{"version":"0.3.0","view":{"labels_row":true}}')
+  expect_null(st$view$mode)
+  expect_false(grepl("mode", sv_state_json(st), fixed = TRUE))
+  expect_false(grepl('"mode"', sv_state_json(list(version = "0.3.0", view = list(mode = c("list", "x")))),
+                     fixed = TRUE))
+})
+
+test_that("an invalid view$mode is dropped on RDS save and on load", {
+  tf <- tempfile(fileext = ".rds"); on.exit(unlink(tf))
+  sv_save_state(list(version = "0.3.0", view = list(labels_row = TRUE, mode = "grid")), tf)
+  st <- sv_load_state(tf)
+  expect_null(st$view$mode)
+  expect_true(st$view$labels_row)
+  saveRDS(list(version = "0.3.0", view = list(mode = "grid")), tf)
+  expect_null(sv_load_state(tf)$view$mode)
+  saveRDS(list(version = "0.3.0", view = list(mode = "list")), tf)
+  expect_equal(sv_load_state(tf)$view$mode, "list")
+})
+
+test_that("sv_derive_from_state builds derive steps in order and skips what fails", {
+  ae <- data.frame(USUBJID = c("a", "z"), stringsAsFactors = FALSE)
+  dm <- data.frame(USUBJID = "a", stringsAsFactors = FALSE)
+  cards <- list(new_sideview_card(name = "ae", data = ae), new_sideview_card(name = "dm", data = dm))
+  by <- list(list(x = "USUBJID", y = "USUBJID"))
+  st <- list(pipeline = list(steps = list(
+    list(kind = "filter", table = "ae"),
+    list(kind = "derive", table = "second", op = "unmatched", inputs = list("first", "dm"),
+         args = list(by = by, side = "x")),
+    list(kind = "derive", table = "first", op = "unmatched", inputs = list("ae", "dm"),
+         args = list(by = by, side = "x")),
+    list(kind = "derive", table = "bad", op = "unmatched", inputs = list("ae", "gone"),
+         args = list(by = by, side = "x")))))
+  out <- sv_derive_from_state(cards, st)
+  # `second` reads `first`, which comes later in the steps: skipped until its input exists
+  expect_identical(vapply(out, function(cd) cd$name, ""), c("ae", "dm", "first"))
+  expect_identical(out[[3L]]$derived$inputs, c("ae", "dm"))
+  expect_identical(sv_derive_from_state(cards, list()), cards)
+  expect_identical(sv_derive_from_state(cards, NULL), cards)
+})
+
+test_that("sv_derive_from_state keeps the exact table name: a name make.names would change is skipped", {
+  cards <- list(new_sideview_card(name = "ae", data = data.frame(USUBJID = c("a", "z"), stringsAsFactors = FALSE)),
+                new_sideview_card(name = "dm", data = data.frame(USUBJID = "a", stringsAsFactors = FALSE)))
+  by <- list(list(x = "USUBJID", y = "USUBJID"))
+  step <- function(tbl) list(kind = "derive", table = tbl, op = "unmatched", inputs = list("ae", "dm"),
+                             args = list(by = by, side = "x"))
+  out <- sv_derive_from_state(cards, list(pipeline = list(steps = list(step("my table"), step("my_table")))))
+  expect_identical(vapply(out, function(cd) cd$name, ""), c("ae", "dm", "my_table"))
+})
+
+test_that("pipeline style round-trips through the state JSON; a state without it gains none", {
+  st <- new_sideview_state(pipeline = list(code = "", active_tab = "pipeline", steps = list(), pipe = "|>",
+                                           style = "pharmaverse"))
+  back <- sv_state_from_json(sv_state_json(st))
+  expect_identical(back$pipeline$style, "pharmaverse")
+  old <- new_sideview_state(pipeline = list(code = "", active_tab = "pipeline", steps = list(), pipe = "|>"))
+  json <- sv_state_json(old)
+  expect_false(grepl("style", json, fixed = TRUE))
+  back <- sv_state_from_json(json)
+  expect_null(back$pipeline$style)
+  expect_false(grepl("style", sv_state_json(back), fixed = TRUE))
+})
+
+test_that("chosen columns of a join round-trip through the state JSON and the pipeline", {
+  js <- paste0('{"version":"0.3.0","cards":[],"pipeline":{"code":"","active_tab":"pipeline","pipe":"%>%",',
+               '"steps":[{"kind":"join","table":"adae","right":"adsl","type":"left_join",',
+               '"by":[{"left":"USUBJID","right":"USUBJID"}],"id":"s1","enabled":true,"cols":["TRT01A"]},',
+               '{"kind":"join","table":"adae","right":"adlb","type":"left_join",',
+               '"by":[{"left":"USUBJID","right":"USUBJID"}],"id":"s2","enabled":true}]}}')
+  st <- sv_state_from_json(js)
+  expect_identical(st$pipeline$steps[[1]]$cols, list("TRT01A"))
+  expect_null(st$pipeline$steps[[2]]$cols)
+  out <- sv_state_json(st)
+  expect_match(out, '"cols":["TRT01A"]', fixed = TRUE)
+  expect_equal(lengths(regmatches(out, gregexpr('"cols"', out, fixed = TRUE))), 1)
+  json <- jsonlite::toJSON(jsonlite::fromJSON(out, simplifyVector = FALSE)$pipeline, auto_unbox = TRUE)
+  res <- run_pipeline_js(sprintf("
+    const p = new P.Pipeline();
+    p.load(JSON.parse(%s));
+    out = {first: p.steps[0].cols, second: 'cols' in p.steps[1], code: p.compose()};
+  ", jsonlite::toJSON(as.character(json), auto_unbox = TRUE)))
+  expect_identical(unlist(res$first), "TRT01A")
+  expect_false(res$second)
+  expect_match(res$code, "dplyr::select(adsl, USUBJID, TRT01A)", fixed = TRUE)
+  expect_false(grepl("select(adlb", res$code, fixed = TRUE))
 })

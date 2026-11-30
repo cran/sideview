@@ -16,10 +16,16 @@
 #' @param cards List of card state objects (each specifying `id`, `name`, `x`, `y`,
 #'   `width`, `height`, `minimized`, `sorts` and `filters`; a sort is
 #'   `list(col, dir)` with `dir` `"asc"` or `"desc"`, a filter is `list(col, op, val)`).
+#'   A card may also carry `user_sized = TRUE` (optional, since 0.9.0): the user
+#'   resized it, so it keeps its size with the Accessible canvas on. With the
+#'   switch on, a card the user did not resize is saved at its default (switch
+#'   off) size, not the enlarged one.
 #' @param connections List of join connection objects (each specifying `from_table`, `from_col`, `to_table`, `to_col`, `join_type`).
 #' @param pipeline Named list containing `code` (character), `active_tab`
 #'   (character) and, from version 0.3.0, the pipeline `steps` and `pipe`
-#'   (`"%>%"` or `"|>"`). Without `steps`, `code` is restored as one custom step.
+#'   (`"%>%"` or `"|>"`), and optionally `style` (`"dplyr"` or `"pharmaverse"`, the style
+#'   of the generated code). A state without `style` loads as `"dplyr"`; a recorded `style`
+#'   wins over the `code_style` argument. Without `steps`, `code` is restored as one custom step.
 #'
 #' @return An object of class `c("sideview_state", "list")`.
 #' @export
@@ -82,7 +88,7 @@ sv_save_state <- function(state, file, format = NULL) {
   if (format == "json") {
     writeLines(sv_state_json(state, pretty = TRUE), file, useBytes = TRUE)
   } else {
-    saveRDS(state, file = file)
+    saveRDS(sv_state_scrub(state), file = file)
   }
 
   invisible(file)
@@ -146,6 +152,8 @@ sv_load_state <- function(file, tables = NULL, launch = FALSE, format = NULL, ..
   }
 
   class(state) <- c("sideview_state", "list")
+  state <- sv_state_scrub(state)
+  state <- sv_migrate_state(state)
 
   if (isTRUE(launch) && sv_interactive()) {
     if (is.null(tables)) tables <- sv_state_tables(state, parent.frame())
@@ -187,8 +195,32 @@ sv_state_tables <- function(state, env = parent.frame()) {
 #' `null`/`NA` stay `null` and numbers keep full precision (card positions).
 #' @noRd
 sv_state_json <- function(state, pretty = FALSE) {
-  as.character(jsonlite::toJSON(unclass(state), auto_unbox = TRUE, null = "null", na = "null",
-                                digits = NA, pretty = pretty))
+  as.character(jsonlite::toJSON(unclass(sv_state_scrub(state)), auto_unbox = TRUE, null = "null",
+                                na = "null", digits = NA, pretty = pretty))
+}
+
+#' Drop what must never be written from a state's cards
+#'
+#' A card built by `sv_normalize()` keeps the user's lazy table as `source` (an
+#' arrow object or a live duckdb tbl): it is never serialised, so it is removed
+#' here, and the card is a plain list again.
+#' @noRd
+sv_state_scrub <- function(state) {
+  if (is.list(state) && is.list(state$view) && "mode" %in% names(state$view)) {
+    m <- state$view$mode
+    if (!(is.character(m) && length(m) == 1L && !is.na(m) && m %in% c("canvas", "list"))) {
+      state$view$mode <- NULL # only a valid view mode is kept
+    }
+  }
+  if (!is.list(state) || !is.list(state$cards)) return(state)
+  state$cards <- lapply(state$cards, function(card) {
+    if (!is.list(card)) return(card)
+    card$source <- NULL
+    card$cdisc <- NULL # the tag is re-derived on load, never saved
+    if (inherits(card, "sideview_card")) card <- unclass(card)
+    card
+  })
+  state
 }
 
 #' Parse JSON text (from the canvas or a file) into a sideview_state
@@ -202,7 +234,8 @@ sv_state_from_json <- function(txt) {
     stop("Invalid state: root object must be a list.", call. = FALSE)
   }
   class(state) <- c("sideview_state", "list")
-  state
+  state <- sv_state_scrub(state)
+  sv_migrate_state(state)
 }
 
 #' Coerce the `state` argument of sideview()/sideview_widget()
@@ -285,4 +318,40 @@ print.sideview_state <- function(x, ...) {
   }
 
   invisible(x)
+}
+
+# The state schema this version of sideview writes and reads.
+sv_state_schema_version <- "0.3.0"
+
+# One function per schema step, named by the version it upgrades from: each takes a
+# state at that version and returns it in the next shape. 0.2.x files need no change
+# (their pipeline `code` is restored as one custom step), so the slot is empty today.
+sv_state_migrations <- list()
+
+#' Bring a loaded state up to the current schema
+#'
+#' A missing `version` is read as 0.2.0. An older state is migrated step by step and
+#' stamped with the current version. A newer one is returned as it is, with one
+#' warning: fields this version does not know are ignored. An unreadable version is
+#' left alone.
+#' @noRd
+sv_migrate_state <- function(state) {
+  if (!is.list(state)) return(state)
+  v_txt <- as.character(state$version %||% "0.2.0")[1]
+  v <- tryCatch(package_version(v_txt), error = function(e) NULL)
+  if (is.null(v)) return(state)
+  current <- package_version(sv_state_schema_version)
+  if (v > current) {
+    warning("This state was saved by a newer sideview (schema ", v_txt,
+            "; this is ", sv_state_schema_version, "). Settings this version does not know are ignored.",
+            call. = FALSE)
+    return(state)
+  }
+  if (v < current) {
+    for (from in names(sv_state_migrations)) {
+      if (package_version(from) >= v) state <- sv_state_migrations[[from]](state)
+    }
+    state$version <- sv_state_schema_version
+  }
+  state
 }
